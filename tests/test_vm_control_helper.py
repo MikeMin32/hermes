@@ -89,9 +89,43 @@ def test_rejects_force_stop_reset_destroy(tmp_path: Path) -> None:
 
 
 def test_rejects_malformed_vmids(tmp_path: Path) -> None:
-    for bad in ("", "0", "-1", "1.5", "abc", "08", "VM100"):
-        result = _run_with_allowlist(tmp_path, "start", bad, lines=["100"])
-        assert result.returncode == 2, bad
+    adversarial = (
+        "",
+        "0",
+        "-1",
+        "1.5",
+        "abc",
+        "08",
+        "00101",
+        "VM100",
+        "101;id",
+        "101 && id",
+        "$(id)",
+        "`id`",
+        "../101",
+        "101\n102",
+        "101 102",
+        "999999999999999999999999",
+    )
+    for bad in adversarial:
+        result = _run_with_allowlist(tmp_path, "start", bad, lines=["100", "101"])
+        assert result.returncode == 2, repr(bad)
+
+
+def test_rejects_invalid_operations(tmp_path: Path) -> None:
+    for op in (
+        "start;bash",
+        "shutdown --force",
+        "stop",
+        "reset",
+        "destroy",
+        "delete",
+        "migrate",
+        "snapshot",
+        "--force",
+    ):
+        result = _run_with_allowlist(tmp_path, op, "100", lines=["100"])
+        assert result.returncode == 2, op
 
 
 def test_missing_allowlist_fails_closed(tmp_path: Path) -> None:

@@ -69,16 +69,22 @@ later through migrations.
 6. **Helpers are self-contained**, use absolute paths, sanitize their
    environment, and do not import project code from `/opt/hermes`.
 7. **Confirmations** are opaque, expiring (default 45s), one-time-use.
-8. **Rate limit** defaults to **3 privileged actions / 60 seconds** per user
-   (applied at pending-action creation).
+8. **Rate limits** (per authorized user):
+   - **3 privileged VM actions / 60 seconds** (pending-action creation)
+   - **10 VM list/details reads / 60 seconds** (helper-backed reads)
+   Concurrent list callbacks coalesce to one in-flight helper call.
 9. **Graceful only**: `qm start|shutdown|reboot`. No force stop/reset/destroy
-   fallback on timeout or failure.
-10. **Broad `qm *` sudo is forbidden.**
-11. **Expiration Registry is not a credential vault.** Do not store passwords,
+   fallback on timeout or failure. Listing is **JSON-only** (no text `qm list`
+   fallback).
+10. **Broad `qm *` sudo is forbidden.** List helper is zero-argument in sudoers;
+    control argv is validated inside the root-owned helper (no fragile wildcards).
+11. **Production startup** requires the bot allowlist and
+    `/etc/hermes-relay/allowed-vms` to match exactly when VMs are enabled.
+12. **Expiration Registry is not a credential vault.** Do not store passwords,
     tokens, private keys, proxy credentials, card numbers, or private
     infrastructure IPs. Practical input validation rejects common secret markers.
-12. **Only `ALLOWED_USER_IDS` may use the bot or receive reminders.**
-13. Unauthorized users receive only `⛔ Access denied`.
+13. **Only `ALLOWED_USER_IDS` may use the bot or receive reminders.**
+14. Unauthorized users receive only `⛔ Access denied`.
 
 ---
 
@@ -226,10 +232,21 @@ See [`.env.example`](.env.example).
 | `REMINDER_CATCHUP_WINDOW_HOURS` | `36` | Same-UTC-day catch-up only |
 | `EXPIRATION_PAGE_SIZE` | `8` | 5–10 |
 | `EXPIRATION_NOTES_MAX_LENGTH` | `500` | |
-| `RATE_LIMIT_MAX_CALLS` | `3` | |
+| `RATE_LIMIT_MAX_CALLS` | `3` | Privileged VM pending-action creation |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | |
+| `VM_READ_RATE_LIMIT_MAX_CALLS` | `10` | VM list/details helper reads |
+| `VM_READ_RATE_LIMIT_WINDOW_SECONDS` | `60` | |
 
 Helper executable paths are fixed in code and not overridable.
+
+### Production `.env` permissions
+
+```bash
+sudo chown root:hermes /opt/hermes/.env
+sudo chmod 0640 /opt/hermes/.env
+```
+
+Never commit `.env`. It must not be world-readable or writable by `hermes`.
 
 ---
 
@@ -250,6 +267,9 @@ sudo install -o root -g root -m 0755 \
 sudo install -o root -g root -m 0755 \
   deploy/hermes-vm-list \
   /usr/local/sbin/hermes-vm-list
+
+# Keep bot env and root allowlist in sync (also enforced at production startup):
+sudo deploy/verify-allowlists /opt/hermes/.env /etc/hermes-relay/allowed-vms
 ```
 
 ---
@@ -297,14 +317,19 @@ The bot does **not** expose a Telegram “download database” action.
 sudo cp deploy/sudoers.example /etc/sudoers.d/hermes-relay
 sudo chmod 0440 /etc/sudoers.d/hermes-relay
 sudo visudo -c -f /etc/sudoers.d/hermes-relay
+sudo -l -U hermes
 ```
 
 Granted to `hermes` only:
 
 ```text
-/usr/local/sbin/hermes-vm-list
-/usr/local/sbin/hermes-vm-control
+/usr/local/sbin/hermes-vm-list ""          # zero arguments
+/usr/local/sbin/hermes-vm-control         # argv validated inside the helper
 ```
+
+Control helper argument wildcards are **not** used in sudoers: matching dynamic
+VMIDs safely is fragile across sudo versions. The root-owned helper remains the
+strict boundary for `start|shutdown|reboot <vmid>` plus the root allowlist.
 
 Not granted: `qm *`, shells, `python *`, `ALL`, `SETENV`, `sudoedit`, backups as root.
 
@@ -320,6 +345,8 @@ sudo systemctl enable --now hermes-relay
 
 `ReadWritePaths` includes `/opt/hermes` and `/var/lib/hermes-relay`.
 **`NoNewPrivileges=no`** remains necessary for `sudo -n` VM helpers.
+Additional hardening: `RestrictRealtime`, `UMask=0027`,
+`RestrictAddressFamilies`, `MemoryDenyWriteExecute`, empty `AmbientCapabilities`.
 
 ---
 
@@ -472,7 +499,8 @@ mypy and bandit are not configured in this repository.
   and read the SQLite database.
 - VM pending actions and FSM drafts are in-memory (lost on restart).
 - Registry confirmations are also in-memory pending actions.
-- Bot and helper VM allowlists can drift — use `verify-allowlists`.
+- Bot and helper VM allowlists must match; production startup refuses to start
+  when they differ. Still run `deploy/verify-allowlists` after edits.
 - Secret-looking input detection is heuristic, not complete.
 - Reminder delivery depends on Telegram reachability and users not blocking the bot.
 - Audit integrity depends on journald / host access controls.

@@ -36,7 +36,18 @@ def test_vm_control_rejects_malformed_vmid() -> None:
 
 
 def test_vm_control_rejects_unsupported_operations() -> None:
-    for op in ("stop", "destroy", "reset", "clone", "migrate", "status"):
+    for op in (
+        "stop",
+        "destroy",
+        "reset",
+        "clone",
+        "migrate",
+        "status",
+        "delete",
+        "start;bash",
+        "shutdown --force",
+        "--force",
+    ):
         with pytest.raises(VmControlError):
             validate_operation(op)
 

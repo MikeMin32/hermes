@@ -127,6 +127,7 @@ def test_sudoers_least_privilege() -> None:
     ]
     joined = "\n".join(active)
     assert "/usr/local/sbin/hermes-vm-list" in joined
+    assert '/usr/local/sbin/hermes-vm-list ""' in joined
     assert "/usr/local/sbin/hermes-vm-control" in joined
     assert "qm *" not in joined
     assert "/usr/sbin/qm" not in joined
@@ -136,6 +137,21 @@ def test_sudoers_least_privilege() -> None:
     assert "/bin/bash" not in joined
     assert "python" not in joined.lower()
     assert "!setenv" in joined or "setenv" in text.lower()
+    # No fragile argv wildcards for control helper VMIDs.
+    assert "[0-9]" not in joined
+    assert "start *" not in joined
+
+
+def test_systemd_hardening_options() -> None:
+    text = (ROOT / "deploy" / "hermes-relay.service").read_text(encoding="utf-8")
+    assert "NoNewPrivileges=no" in text
+    assert "RestrictRealtime=yes" in text
+    assert "UMask=0027" in text
+    assert "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" in text
+    assert "MemoryDenyWriteExecute=yes" in text
+    assert "AmbientCapabilities=" in text
+    assert "root:hermes" in text
+    assert "0640" in text
 
 
 def test_env_example_mandatory_allowlist() -> None:
@@ -144,6 +160,9 @@ def test_env_example_mandatory_allowlist() -> None:
     assert "HERMES_ENV=production" in text
     assert "HERMES_VM_FEATURE_ENABLED=true" in text
     assert "RATE_LIMIT_MAX_CALLS=3" in text
+    assert "VM_READ_RATE_LIMIT_MAX_CALLS=10" in text
+    assert "chown root:hermes" in text
+    assert "chmod 0640" in text
     assert "HERMES_DATABASE_PATH=/var/lib/hermes-relay/hermes.db" in text
     assert "HERMES_TIMEZONE=UTC" in text
     assert "REMINDER_NOTIFICATION_TIME=07:30" in text

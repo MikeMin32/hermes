@@ -1,4 +1,4 @@
-"""Tests for the root-owned hermes-vm-list helper."""
+"""Tests for the root-owned hermes-vm-list helper (JSON-only)."""
 
 from __future__ import annotations
 
@@ -16,30 +16,24 @@ def _run_patched(
     *,
     allow_lines: list[str],
     qm_json: str | None = None,
-    qm_text: str | None = None,
+    qm_rc: int = 0,
     extra_args: list[str] | None = None,
+    qm_script: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     allow = tmp_path / "allowed-vms"
     allow.write_text("\n".join(allow_lines) + "\n")
     fake_qm = tmp_path / "qm"
-    if qm_json is not None:
-        # Respond to --output-format json
+    if qm_script is not None:
+        fake_qm.write_text(qm_script)
+    elif qm_json is not None:
         fake_qm.write_text(
             "#!/bin/sh\n"
             'if echo "$*" | grep -q output-format; then\n'
             f"  cat <<'EOF'\n{qm_json}\nEOF\n"
-            "  exit 0\n"
+            f"  exit {qm_rc}\n"
             "fi\n"
-            "echo fail >&2\n"
+            "echo 'TEXT FALLBACK MUST NOT RUN' >&2\n"
             "exit 1\n"
-        )
-    elif qm_text is not None:
-        fake_qm.write_text(
-            "#!/bin/sh\n"
-            'if echo "$*" | grep -q output-format; then\n'
-            "  exit 1\n"
-            "fi\n"
-            f"cat <<'EOF'\n{qm_text}\nEOF\n"
         )
     else:
         fake_qm.write_text("#!/bin/sh\necho '[]'\n")
@@ -134,6 +128,64 @@ def test_missing_allowlist_fails(tmp_path: Path) -> None:
     assert result.returncode == 6
 
 
+def test_empty_allowlist_fails(tmp_path: Path) -> None:
+    result = _run_patched(tmp_path, allow_lines=["# none"], qm_json="[]")
+    assert result.returncode == 6
+
+
+def test_malformed_allowlist_fails(tmp_path: Path) -> None:
+    result = _run_patched(tmp_path, allow_lines=["101", "not-a-number"], qm_json="[]")
+    assert result.returncode == 6
+
+
+def test_invalid_json_fails(tmp_path: Path) -> None:
+    result = _run_patched(tmp_path, allow_lines=["101"], qm_json="not-json{")
+    assert result.returncode == 4
+
+
+def test_unexpected_json_shape_fails(tmp_path: Path) -> None:
+    result = _run_patched(tmp_path, allow_lines=["101"], qm_json='{"vmid":101}')
+    assert result.returncode == 4
+
+
+def test_unknown_status_omitted_not_echoed(tmp_path: Path) -> None:
+    payload = json.dumps(
+        [
+            {"vmid": 101, "status": "migrating-secret-name", "uptime": 1},
+            {"vmid": 108, "status": "running", "uptime": 2},
+        ]
+    )
+    result = _run_patched(tmp_path, allow_lines=["101", "108"], qm_json=payload)
+    assert result.returncode == 0
+    data = json.loads(result.stdout)
+    assert data == [{"vmid": 108, "status": "running", "uptime": 2}]
+    assert "migrating-secret-name" not in result.stdout
+    assert "migrating-secret-name" not in result.stderr
+
+
+def test_qm_command_failure(tmp_path: Path) -> None:
+    result = _run_patched(tmp_path, allow_lines=["101"], qm_json="[]", qm_rc=1)
+    assert result.returncode == 4
+
+
+def test_no_text_fallback(tmp_path: Path) -> None:
+    # JSON command fails; human-readable qm list must not be used.
+    script = (
+        "#!/bin/sh\n"
+        'if echo "$*" | grep -q output-format; then\n'
+        "  echo fail >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "echo '     VMID NAME STATUS'\n"
+        "echo '      101 secret-prod running'\n"
+        "exit 0\n"
+    )
+    result = _run_patched(tmp_path, allow_lines=["101"], qm_script=script)
+    assert result.returncode == 4
+    assert "secret-prod" not in result.stdout
+    assert "secret-prod" not in result.stderr
+
+
 def test_never_returns_raw_qm_on_failure(tmp_path: Path) -> None:
     fake_qm = tmp_path / "qm"
     fake_qm.write_text("#!/bin/sh\necho 'RAW name=prod path=/etc/pve' >&2\nexit 1\n")
@@ -171,3 +223,6 @@ def test_source_invariants() -> None:
     assert "from bot" not in SOURCE
     assert "from services" not in SOURCE
     assert 'QM_BINARY = "/usr/sbin/qm"' in SOURCE
+    assert "_parse_qm_list_text" not in SOURCE
+    assert "output-format" in SOURCE
+    assert "JSON-only" in SOURCE or "json" in SOURCE.lower()

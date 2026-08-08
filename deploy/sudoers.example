@@ -6,6 +6,11 @@
 #   sudo chmod 0440 /etc/sudoers.d/hermes-relay
 #   sudo visudo -c -f /etc/sudoers.d/hermes-relay      # ALWAYS validate first
 #
+# Then confirm the effective privileges:
+#   sudo -l -U hermes
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-control start 101
+#
 # The bot process must remain the unprivileged `hermes` user and must never
 # run as root.
 # ---------------------------------------------------------------------------
@@ -13,20 +18,29 @@
 # Reset the environment, forbid SETENV, and force a secure PATH.
 Defaults:hermes env_reset,!setenv,secure_path="/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-# Exact helper executables only — absolute paths, no wildcards, no SETENV.
-Cmnd_Alias HERMES_HELPERS = \
-    /usr/local/sbin/hermes-vm-list, \
-    /usr/local/sbin/hermes-vm-control
+# hermes-vm-list: absolute path, zero arguments only ("" = no args in sudoers).
+# hermes-vm-control: absolute path only — no argv wildcards.
+#
+# Dynamic numeric VMIDs cannot be constrained safely in sudoers without fragile
+# wildcards that may also match malicious suffixes (e.g. "101;id"). Argument
+# shape for control (operation + VMID) is therefore enforced inside the
+# root-owned helper, which also re-checks /etc/hermes-relay/allowed-vms.
+Cmnd_Alias HERMES_VM_LIST = /usr/local/sbin/hermes-vm-list ""
+Cmnd_Alias HERMES_VM_CONTROL = /usr/local/sbin/hermes-vm-control
+Cmnd_Alias HERMES_HELPERS = HERMES_VM_LIST, HERMES_VM_CONTROL
 
 hermes ALL=(root) NOPASSWD: HERMES_HELPERS
 
 # Validate after install:
-#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list
-#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-control
+#   sudo visudo -c -f /etc/sudoers.d/hermes-relay
 #   sudo -l -U hermes
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list
+#   # Must FAIL at sudo (or helper) — extra args not permitted for list:
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list evil ; echo exit:$?
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-control start 101
 #
-# Expected: helpers run without a password prompt; `sudo -l -U hermes` shows
-# only the two helper paths above.
+# Expected: `sudo -l -U hermes` shows only the two helper paths above
+# (list with no arguments). Control argv is validated by the helper.
 
 
 # ===========================================================================
@@ -41,3 +55,4 @@ hermes ALL=(root) NOPASSWD: HERMES_HELPERS
 #   * SETENV
 #   * qm start|shutdown|reboot|stop|reset|destroy|set|clone|migrate
 #   * any shell, editor, or interpreter with a user-supplied argument
+#   * sudoers wildcards for hermes-vm-control argv (intentionally avoided)

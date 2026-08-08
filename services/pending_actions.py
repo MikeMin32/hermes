@@ -80,16 +80,34 @@ class PendingActionStore:
 
     def peek(self, action_id: str) -> PendingAction | None:
         """Return a pending action without consuming it, or ``None``."""
+        outcome, action = self.inspect(action_id=action_id, user_id=None)
+        if outcome is PendingActionOutcome.OK:
+            return action
+        return None
+
+    def inspect(
+        self, *, action_id: str, user_id: int | None
+    ) -> tuple[PendingActionOutcome, PendingAction | None]:
+        """Validate a pending action without consuming it.
+
+        When ``user_id`` is provided, a mismatched owner yields ``WRONG_USER``
+        without revealing the bound VM/operation. When ``user_id`` is ``None``,
+        ownership is not checked (used only by :meth:`peek`).
+        """
         with self._lock:
             now = time.monotonic()
             self._purge_unlocked(now, keep=action_id)
             stored = self._actions.get(action_id)
-            if stored is None or stored.used:
-                return None
+            if stored is None:
+                return PendingActionOutcome.NOT_FOUND, None
+            if stored.used:
+                return PendingActionOutcome.ALREADY_USED, stored.action
             if stored.action.expires_at <= now:
                 self._actions.pop(action_id, None)
-                return None
-            return stored.action
+                return PendingActionOutcome.EXPIRED, stored.action
+            if user_id is not None and stored.action.user_id != user_id:
+                return PendingActionOutcome.WRONG_USER, None
+            return PendingActionOutcome.OK, stored.action
 
     def consume(
         self,

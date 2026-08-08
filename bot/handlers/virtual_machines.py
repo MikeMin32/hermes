@@ -81,6 +81,27 @@ async def _reject_vm_disabled(callback: CallbackQuery, services: ServiceContaine
     )
 
 
+async def _reject_vm_read_rate_limited(
+    callback: CallbackQuery, *, user_id: int | None, username: str | None
+) -> None:
+    await acknowledge(callback, errors.RATE_LIMITED, alert=True)
+    log_action(
+        user_id=user_id,
+        username=username,
+        action="vm_read",
+        result="not_allowed",
+        reason="rate_limited",
+    )
+
+
+def _allow_vm_read(callback: CallbackQuery, services: ServiceContainer) -> bool:
+    """Per-user limit for helper-backed list/details. Unauthorized never reaches here."""
+    user = callback.from_user
+    if user is None:
+        return False
+    return services.vm_read_rate_limiter.allow(user.id)
+
+
 async def _load_details(proxmox: ProxmoxService, vm) -> VmDetails:
     try:
         enriched = await proxmox.enrich_vm(vm)
@@ -125,11 +146,20 @@ async def _show_details(callback: CallbackQuery, proxmox: ProxmoxService, vmid: 
 
 
 async def open_section(callback: CallbackQuery, services: ServiceContainer) -> None:
-    await acknowledge(callback)
     pair = _vm_services(services)
     if pair is None:
+        await acknowledge(callback)
         await _reject_vm_disabled(callback, services)
         return
+    if not _allow_vm_read(callback, services):
+        user = callback.from_user
+        await _reject_vm_read_rate_limited(
+            callback,
+            user_id=user.id if user else None,
+            username=user.username if user else None,
+        )
+        return
+    await acknowledge(callback)
     proxmox, _vm_control = pair
     await _show_list(callback, proxmox)
 
@@ -137,11 +167,20 @@ async def open_section(callback: CallbackQuery, services: ServiceContainer) -> N
 async def show_list(
     callback: CallbackQuery, callback_data: VmListCallback, services: ServiceContainer
 ) -> None:
-    await acknowledge(callback, "Refreshing…" if callback_data.refresh else None)
     pair = _vm_services(services)
     if pair is None:
+        await acknowledge(callback, "Refreshing…" if callback_data.refresh else None)
         await _reject_vm_disabled(callback, services)
         return
+    if not _allow_vm_read(callback, services):
+        user = callback.from_user
+        await _reject_vm_read_rate_limited(
+            callback,
+            user_id=user.id if user else None,
+            username=user.username if user else None,
+        )
+        return
+    await acknowledge(callback, "Refreshing…" if callback_data.refresh else None)
     proxmox, _vm_control = pair
     await _show_list(callback, proxmox)
 
@@ -149,11 +188,20 @@ async def show_list(
 async def show_details(
     callback: CallbackQuery, callback_data: VmDetailsCallback, services: ServiceContainer
 ) -> None:
-    await acknowledge(callback, "Refreshing…" if callback_data.refresh else None)
     pair = _vm_services(services)
     if pair is None:
+        await acknowledge(callback, "Refreshing…" if callback_data.refresh else None)
         await _reject_vm_disabled(callback, services)
         return
+    if not _allow_vm_read(callback, services):
+        user = callback.from_user
+        await _reject_vm_read_rate_limited(
+            callback,
+            user_id=user.id if user else None,
+            username=user.username if user else None,
+        )
+        return
+    await acknowledge(callback, "Refreshing…" if callback_data.refresh else None)
     proxmox, _vm_control = pair
     if not services.settings.is_allowed_vmid(callback_data.vmid):
         await edit_callback_message(
@@ -258,7 +306,7 @@ async def request_action(
 async def confirm_action(
     callback: CallbackQuery, callback_data: VmConfirmCallback, services: ServiceContainer
 ) -> None:
-    """Consume a pending action and execute it at most once."""
+    """Execute a pending action at most once, without burning the token on busy."""
     await acknowledge(callback)
     user = callback.from_user
     if user is None:
@@ -271,9 +319,9 @@ async def confirm_action(
         return
     proxmox, vm_control = pair
 
-    # Authorization already ran in middleware; still bind the pending action to
-    # this user before revealing anything about its existence beyond generic text.
-    outcome, pending = services.pending_actions.consume(
+    # Inspect first (no consume) so a busy VM lock does not destroy the token.
+    # Authorization already ran in middleware; still bind to this user.
+    outcome, pending = services.pending_actions.inspect(
         action_id=callback_data.action_id, user_id=user.id
     )
 
@@ -324,6 +372,8 @@ async def confirm_action(
     try:
         action = VmAction(pending.operation)
     except ValueError:
+        # Drop a corrupt pending entry so it cannot be retried.
+        services.pending_actions.invalidate(pending.action_id)
         await edit_callback_message(callback, errors.ACTION_DENIED, vm_list_navigation_keyboard())
         log_action(
             user_id=user.id,
@@ -340,6 +390,7 @@ async def confirm_action(
 
     async with services.vm_locks.acquire(vmid, f"vm_{action.value}") as acquired:
         if not acquired:
+            # Token remains valid until TTL so the user can confirm again shortly.
             await acknowledge(callback, errors.vm_busy(vmid), alert=True)
             log_action(
                 user_id=user.id,
@@ -347,6 +398,31 @@ async def confirm_action(
                 action=f"vm_{action.value}",
                 vmid=vmid,
                 result="busy",
+                request_id=request_id[:12],
+            )
+            return
+
+        # Consume only while holding the per-VM lock — still exactly once.
+        outcome, pending = services.pending_actions.consume(action_id=request_id, user_id=user.id)
+        if outcome is PendingActionOutcome.EXPIRED:
+            await edit_callback_message(
+                callback, errors.ACTION_EXPIRED, vm_list_navigation_keyboard()
+            )
+            log_action(
+                user_id=user.id,
+                username=user.username,
+                action="vm_confirm",
+                result="expired",
+                request_id=request_id[:12],
+            )
+            return
+        if pending is None or outcome is not PendingActionOutcome.OK:
+            await acknowledge(callback, errors.ACTION_ALREADY_USED, alert=True)
+            log_action(
+                user_id=user.id,
+                username=user.username,
+                action="vm_confirm",
+                result="already_used",
                 request_id=request_id[:12],
             )
             return

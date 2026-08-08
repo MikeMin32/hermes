@@ -30,6 +30,7 @@ class ServiceContainer:
     vm_control: VmControlService | None
     pending_actions: PendingActionStore
     rate_limiter: RateLimiter
+    vm_read_rate_limiter: RateLimiter
     vm_locks: VmLockRegistry
     database: Database
     expiration_repo: ExpirationRepository
@@ -64,6 +65,10 @@ def build_services(settings: Settings) -> ServiceContainer:
         rate_limiter=RateLimiter(
             max_calls=settings.rate_limit_max_calls,
             window_seconds=settings.rate_limit_window_seconds,
+        ),
+        vm_read_rate_limiter=RateLimiter(
+            max_calls=settings.vm_read_rate_limit_max_calls,
+            window_seconds=settings.vm_read_rate_limit_window_seconds,
         ),
         vm_locks=VmLockRegistry("vm"),
         database=database,

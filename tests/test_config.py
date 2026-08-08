@@ -138,9 +138,12 @@ def test_load_settings_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             )
         ):
             monkeypatch.delenv(key, raising=False)
-    settings = load_settings(env_file, development_file=None)
+    root = tmp_path / "allowed-vms"
+    root.write_text("101\n102\n")
+    settings = load_settings(env_file, development_file=None, root_vm_allowlist_path=root)
     assert settings.vm_allowlist == frozenset({101, 102})
     assert isinstance(settings.bot_token, SecretStr)
     assert settings.rate_limit_max_calls == 3
+    assert settings.vm_read_rate_limit_max_calls == 10
     assert settings.hermes_env.value == "production"
     assert settings.vm_feature_enabled is True

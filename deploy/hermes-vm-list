@@ -8,13 +8,18 @@ Usage (exactly, no arguments)::
 
     hermes-vm-list
 
-Reads ``/etc/hermes-relay/allowed-vms``, runs ``/usr/sbin/qm list``, and prints
-JSON containing only allowlisted VMs with fields ``vmid``, ``status``, ``uptime``.
+Reads ``/etc/hermes-relay/allowed-vms``, runs ``/usr/sbin/qm list --output-format json``,
+and prints JSON containing only allowlisted VMs with fields ``vmid``, ``status``,
+``uptime``.
 
 Stopped / unknown uptime → ``uptime`` is ``null``.
 
+JSON-only: there is no human-readable ``qm list`` text fallback. If the structured
+command fails, returns invalid JSON, or has an unexpected shape, the helper
+exits non-zero.
+
 Exit codes:
-    0  success (stdout is a JSON array; may be empty if none are running/listed)
+    0  success (stdout is a JSON array; may be empty if none are listed)
     2  invalid_request (arguments were supplied)
     4  command_failed
     5  timeout
@@ -26,7 +31,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -42,6 +46,7 @@ SAFE_ENV = {
     "LC_ALL": "C.UTF-8",
 }
 
+# Status values Hermes understands. Unknown qm statuses are never echoed.
 KNOWN_STATUSES = frozenset(
     {
         "running",
@@ -54,7 +59,6 @@ KNOWN_STATUSES = frozenset(
         "unknown",
     }
 )
-_HEADER_RE = re.compile(r"^\s*VMID\b", re.IGNORECASE)
 
 
 def _scrub_environment() -> None:
@@ -126,6 +130,19 @@ def _coerce_int(value: object) -> int | None:
         return None
 
 
+def _normalise_status(raw: object) -> str | None:
+    """Return a known status string, or None when the value must not be echoed."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    status = str(raw).strip().lower()
+    if not status:
+        return None
+    if status in KNOWN_STATUSES:
+        return status
+    # Fail closed on interpretation: do not pass through arbitrary qm strings.
+    return None
+
+
 def _parse_qm_list_json(payload: str) -> list[dict[str, object]]:
     data = json.loads(payload)
     if not isinstance(data, list):
@@ -135,48 +152,28 @@ def _parse_qm_list_json(payload: str) -> list[dict[str, object]]:
         if not isinstance(entry, dict):
             continue
         raw_vmid = entry.get("vmid")
+        if isinstance(raw_vmid, bool) or not isinstance(raw_vmid, (int, str)):
+            continue
         try:
-            vmid = int(raw_vmid)  # type: ignore[arg-type]
+            vmid = int(raw_vmid)
         except (TypeError, ValueError):
+            continue
+        if isinstance(raw_vmid, str) and (
+            not raw_vmid.isdigit() or (len(raw_vmid) > 1 and raw_vmid.startswith("0"))
+        ):
             continue
         if vmid <= 0 or vmid > MAX_VMID:
             continue
-        status = str(entry.get("status") or "unknown").strip().lower() or "unknown"
+        status = _normalise_status(entry.get("status"))
+        if status is None:
+            # Unknown / malformed status — omit the VM rather than echo the string.
+            continue
         uptime = _coerce_int(entry.get("uptime"))
-        # Only the three safe fields — never name, pid, mem, etc.
         machines.append({"vmid": vmid, "status": status, "uptime": uptime})
     return machines
 
 
-def _parse_qm_list_text(output: str) -> list[dict[str, object]]:
-    machines: list[dict[str, object]] = []
-    for raw_line in (output or "").splitlines():
-        line = raw_line.strip()
-        if not line or _HEADER_RE.match(raw_line):
-            continue
-        tokens = line.split()
-        if len(tokens) < 2:
-            continue
-        try:
-            vmid = int(tokens[0])
-        except ValueError:
-            continue
-        if vmid <= 0 or vmid > MAX_VMID:
-            continue
-        status_index: int | None = None
-        for index in range(1, len(tokens)):
-            if tokens[index].lower() in KNOWN_STATUSES:
-                status_index = index
-                break
-        if status_index is None:
-            status = tokens[2].lower() if len(tokens) > 2 else "unknown"
-        else:
-            status = tokens[status_index].lower()
-        machines.append({"vmid": vmid, "status": status, "uptime": None})
-    return machines
-
-
-def _run_qm_list() -> tuple[int, list[dict[str, object]] | None]:
+def _run_qm_list_json() -> tuple[int, list[dict[str, object]] | None]:
     """Return (exit_code, machines). machines is None on failure."""
     if not Path(QM_BINARY).is_file():
         return 6, None
@@ -197,31 +194,17 @@ def _run_qm_list() -> tuple[int, list[dict[str, object]] | None]:
     except OSError:
         return 7, None
 
-    if completed.returncode == 0 and completed.stdout.strip().startswith(("[", "{")):
-        try:
-            return 0, _parse_qm_list_json(completed.stdout)
-        except (json.JSONDecodeError, ValueError, TypeError):
-            pass
-
-    text_cmd = [QM_BINARY, "list"]
-    try:
-        completed = subprocess.run(
-            text_cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=SAFE_CWD,
-            env=dict(SAFE_ENV),
-        )
-    except subprocess.TimeoutExpired:
-        return 5, None
-    except OSError:
-        return 7, None
-
     if completed.returncode != 0:
         return 4, None
-    return 0, _parse_qm_list_text(completed.stdout)
+
+    stdout = completed.stdout.strip()
+    if not stdout.startswith("["):
+        return 4, None
+
+    try:
+        return 0, _parse_qm_list_json(completed.stdout)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return 4, None
 
 
 def main(argv: list[str]) -> int:
@@ -240,7 +223,7 @@ def main(argv: list[str]) -> int:
         _log("configuration_error")
         return 6
 
-    code, machines = _run_qm_list()
+    code, machines = _run_qm_list_json()
     if machines is None:
         _log(
             {
@@ -256,7 +239,7 @@ def main(argv: list[str]) -> int:
         {
             "vmid": m["vmid"],
             "status": m["status"],
-            "uptime": m["uptime"],  # null when unavailable (typical for stopped)
+            "uptime": m["uptime"],
         }
         for m in machines
         if isinstance(m["vmid"], int) and m["vmid"] in allowlist

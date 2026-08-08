@@ -36,6 +36,13 @@ def test_parse_helper_list_json() -> None:
     assert machines[1].uptime_seconds is None
 
 
+def test_parse_helper_list_json_drops_unknown_status() -> None:
+    machines = parse_helper_list_json(
+        '[{"vmid":101,"status":"migrating-secret","uptime":5},{"vmid":108,"status":"running","uptime":1}]'
+    )
+    assert [m.vmid for m in machines] == [108]
+
+
 @pytest.mark.asyncio
 async def test_list_vms_uses_helper_and_filters_allowlist() -> None:
     settings = make_settings(vm_allowlist=frozenset({101}))
@@ -96,3 +103,31 @@ def test_rate_limiter_default_three() -> None:
     assert limiter.allow(111) is True
     assert limiter.allow(111) is True
     assert limiter.allow(111) is False
+
+
+@pytest.mark.asyncio
+async def test_list_vms_coalesces_inflight() -> None:
+    import asyncio
+
+    settings = make_settings(vm_allowlist=frozenset({101}))
+    service = ProxmoxService(settings)
+    calls = {"n": 0}
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_run(*args, **kwargs):
+        calls["n"] += 1
+        started.set()
+        await release.wait()
+        return _ok('[{"vmid":101,"status":"running","uptime":1}]')
+
+    with patch.object(service, "_run", new=slow_run):
+        t1 = asyncio.create_task(service.list_vms())
+        await started.wait()
+        t2 = asyncio.create_task(service.list_vms())
+        await asyncio.sleep(0.01)
+        release.set()
+        results = await asyncio.gather(t1, t2)
+    assert calls["n"] == 1
+    assert [m.vmid for m in results[0]] == [101]
+    assert [m.vmid for m in results[1]] == [101]

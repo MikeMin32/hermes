@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -362,7 +362,7 @@ async def test_seed_idempotent_and_covers_scenarios(monkeypatch: pytest.MonkeyPa
     assert "Test Reminder Outside Window" in names
     assert "Test Reminder Overdue" in names
 
-    today = date.today()
+    today = datetime.now(tz=timezone.utc).date()
     by_name = {str(r["display_name"]): r for r in rows}
     assert date.fromisoformat(str(by_name["Test Reminder Today"]["expiration_date"])) == today
     assert date.fromisoformat(str(by_name["Test Reminder Tomorrow"]["expiration_date"])) == (

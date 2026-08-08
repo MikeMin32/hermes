@@ -10,7 +10,10 @@ User=hermes
 Group=hermes
 WorkingDirectory=/opt/hermes
 
-# Secrets live only in this file. It must be owned by root:hermes with mode 0640.
+# Secrets live only in this file. Production ownership/mode:
+#   sudo chown root:hermes /opt/hermes/.env
+#   sudo chmod 0640 /opt/hermes/.env
+# Not world-readable; not writable by the hermes service user.
 EnvironmentFile=/opt/hermes/.env
 
 ExecStart=/opt/hermes/venv/bin/python /opt/hermes/app.py
@@ -31,6 +34,8 @@ SyslogIdentifier=hermes-relay
 # NoNewPrivileges=no is required because the bot uses `sudo -n` to invoke the
 # root-owned helpers. Compensating controls:
 #   * hermes may execute only the two exact helper paths (see sudoers.example)
+#   * list helper is restricted to zero arguments in sudoers
+#   * control argv is validated inside the root-owned helper (no unsafe wildcards)
 #   * helpers are root-owned, not writable by hermes
 #   * helpers enforce a root-owned VM allowlist and sanitize their environment
 #   * the bot never invokes /usr/sbin/qm directly
@@ -46,6 +51,11 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+RestrictRealtime=yes
+UMask=0027
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryDenyWriteExecute=yes
+AmbientCapabilities=
 
 # Application code under /opt/hermes and the SQLite state directory.
 ReadWritePaths=/opt/hermes /var/lib/hermes-relay

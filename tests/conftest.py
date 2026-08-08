@@ -45,6 +45,8 @@ def make_settings(**overrides: object) -> Settings:
         "helper_command_prefix": (),
         "rate_limit_max_calls": 3,
         "rate_limit_window_seconds": 60.0,
+        "vm_read_rate_limit_max_calls": 10,
+        "vm_read_rate_limit_window_seconds": 60.0,
         "database_path": db_path,
         "timezone": "UTC",
         "reminder_notification_time": "07:30",

@@ -274,6 +274,9 @@ class Settings(BaseModel):
     pending_action_ttl_seconds: float = Field(default=45.0, gt=0, le=300)
     rate_limit_max_calls: int = Field(default=3, ge=1, le=10)
     rate_limit_window_seconds: float = Field(default=60.0, ge=30, le=3600)
+    # Helper-backed VM list/details reads (separate from privileged action limit).
+    vm_read_rate_limit_max_calls: int = Field(default=10, ge=1, le=60)
+    vm_read_rate_limit_window_seconds: float = Field(default=60.0, ge=30, le=3600)
 
     database_path: Path = DEFAULT_DATABASE_PATH
     timezone: str = DEFAULT_TIMEZONE
@@ -434,8 +437,15 @@ def load_settings(
     env_file: Path | None = ENV_FILE,
     *,
     development_file: Path | None = ENV_DEVELOPMENT_FILE,
+    root_vm_allowlist_path: Path | None = None,
 ) -> Settings:
-    """Load and validate settings, failing fast with a readable message."""
+    """Load and validate settings, failing fast with a readable message.
+
+    When ``HERMES_ENV=production`` and the VM feature is enabled, the root-owned
+    helper allowlist must exactly match ``HERMES_VM_ALLOWLIST``. Pass
+    ``root_vm_allowlist_path`` only in tests; production uses
+    ``/etc/hermes-relay/allowed-vms``.
+    """
     apply_dotenv_precedence(env_file=env_file, development_file=development_file)
 
     hermes_env = parse_hermes_env(_env("HERMES_ENV"))
@@ -499,6 +509,8 @@ def load_settings(
             pending_action_ttl_seconds=_env_float("PENDING_ACTION_TTL_SECONDS", 45.0),
             rate_limit_max_calls=_env_int("RATE_LIMIT_MAX_CALLS", 3),
             rate_limit_window_seconds=_env_float("RATE_LIMIT_WINDOW_SECONDS", 60.0),
+            vm_read_rate_limit_max_calls=_env_int("VM_READ_RATE_LIMIT_MAX_CALLS", 10),
+            vm_read_rate_limit_window_seconds=_env_float("VM_READ_RATE_LIMIT_WINDOW_SECONDS", 60.0),
             database_path=database_path,
             timezone=_env("HERMES_TIMEZONE", DEFAULT_TIMEZONE) or DEFAULT_TIMEZONE,
             expiring_soon_days=_env_int("EXPIRING_SOON_DAYS", 30),
@@ -529,6 +541,10 @@ def load_settings(
         )
         raise ConfigurationError(f"Invalid configuration: {details}") from exc
 
+    # Imported lazily to keep settings bootstrapping free of circular imports.
+    from config.root_allowlist import verify_production_vm_allowlists
+
+    verify_production_vm_allowlists(settings, root_allowlist_path=root_vm_allowlist_path)
     return settings
 
 

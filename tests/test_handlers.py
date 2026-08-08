@@ -213,3 +213,87 @@ async def test_raw_stdout_never_reaches_telegram(services, telegram, monkeypatch
     assert "203.0.113.9" not in blob
     assert "prod-vm" not in blob
     assert "hunter2" not in blob
+
+
+async def test_cross_user_confirm_denied(services, telegram) -> None:
+    pending = services.pending_actions.create(user_id=111, vmid=108, operation="start")
+    await vm_handlers.confirm_action(
+        make_callback(user_id=222),
+        VmConfirmCallback(action_id=pending.action_id),
+        services,
+    )
+    assert "not available" in telegram.last_text.lower()
+    # Owner can still confirm afterward.
+    await vm_handlers.confirm_action(
+        make_callback(user_id=111),
+        VmConfirmCallback(action_id=pending.action_id),
+        services,
+    )
+    assert "completed for VM108" in telegram.last_text
+
+
+async def test_expired_confirm_denied(services, telegram) -> None:
+    from services.pending_actions import PendingActionStore
+
+    services.pending_actions = PendingActionStore(ttl_seconds=0.01)
+    pending = services.pending_actions.create(user_id=111, vmid=108, operation="start")
+    import time
+
+    time.sleep(0.02)
+    await vm_handlers.confirm_action(
+        make_callback(), VmConfirmCallback(action_id=pending.action_id), services
+    )
+    assert "expired" in telegram.last_text.lower()
+
+
+async def test_busy_lock_preserves_pending_token(services, telegram) -> None:
+    pending = services.pending_actions.create(user_id=111, vmid=108, operation="start")
+    async with services.vm_locks.acquire(108, "vm_reboot") as held:
+        assert held is True
+        await vm_handlers.confirm_action(
+            make_callback(), VmConfirmCallback(action_id=pending.action_id), services
+        )
+        alert_blob = " ".join(alert or "" for alert, _ in telegram.alerts).lower()
+        assert "another operation" in alert_blob or "already running" in alert_blob
+        # Token still consumable after lock is free.
+        peeked = services.pending_actions.peek(pending.action_id)
+        assert peeked is not None
+
+    await vm_handlers.confirm_action(
+        make_callback(), VmConfirmCallback(action_id=pending.action_id), services
+    )
+    assert "completed for VM108" in telegram.last_text
+
+
+async def test_vm_read_rate_limit(services, telegram, audit_log) -> None:
+    from services.rate_limit import RateLimiter
+
+    services.vm_read_rate_limiter = RateLimiter(max_calls=2, window_seconds=60.0)
+    await vm_handlers.show_list(make_callback(), VmListCallback(), services)
+    await vm_handlers.show_list(make_callback(), VmListCallback(refresh=True), services)
+    await vm_handlers.show_list(make_callback(), VmListCallback(refresh=True), services)
+    assert any("Too many" in (alert or "") for alert, _ in telegram.alerts)
+    assert any("vm_read" in line and "rate_limited" in line for line in audit_log.lines)
+
+
+async def test_helper_timeout_generic_telegram(services, telegram, monkeypatch) -> None:
+    async def timed_out(args, **kwargs):
+        return CommandResult(
+            args=("helper",),
+            returncode=-1,
+            stdout="should-not-leak",
+            stderr="timeout internals",
+            duration_seconds=120.0,
+            timed_out=True,
+            error="timeout",
+        )
+
+    monkeypatch.setattr("services.vm_control.run_command", timed_out)
+    pending = services.pending_actions.create(user_id=111, vmid=108, operation="start")
+    await vm_handlers.confirm_action(
+        make_callback(), VmConfirmCallback(action_id=pending.action_id), services
+    )
+    blob = "\n".join(telegram.texts)
+    assert "should-not-leak" not in blob
+    assert "timeout internals" not in blob
+    assert "timed out" in blob.lower() or "failed" in blob.lower()
