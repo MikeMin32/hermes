@@ -1,0 +1,18 @@
+[Unit]
+Description=Hermes Relay SQLite backup
+After=network.target
+
+[Service]
+Type=oneshot
+User=hermes
+Group=hermes
+Environment=HERMES_DATABASE_PATH=/var/lib/hermes-relay/hermes.db
+Environment=HERMES_BACKUP_DIR=/var/lib/hermes-relay/backups
+Environment=HERMES_BACKUP_KEEP_DAYS=14
+ExecStart=/opt/hermes/deploy/backup-hermes-db
+Nice=10
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hermes-relay
+NoNewPrivileges=yes

@@ -1,0 +1,280 @@
+#!/usr/bin/python3
+# Self-contained root-owned helper. Does NOT import Hermes project modules.
+"""Hermes Relay read-only VM listing helper.
+
+Install as ``/usr/local/sbin/hermes-vm-list`` (root:root, mode 0755/0750).
+
+Usage (exactly, no arguments)::
+
+    hermes-vm-list
+
+Reads ``/etc/hermes-relay/allowed-vms``, runs ``/usr/sbin/qm list``, and prints
+JSON containing only allowlisted VMs with fields ``vmid``, ``status``, ``uptime``.
+
+Stopped / unknown uptime → ``uptime`` is ``null``.
+
+Exit codes:
+    0  success (stdout is a JSON array; may be empty if none are running/listed)
+    2  invalid_request (arguments were supplied)
+    4  command_failed
+    5  timeout
+    6  configuration_error
+    7  unexpected_error
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+QM_BINARY = "/usr/sbin/qm"
+ALLOWLIST_PATH = Path("/etc/hermes-relay/allowed-vms")
+MAX_VMID = 999_999_999
+LOG_TAG = "hermes-vm-list"
+SAFE_CWD = "/"
+SAFE_ENV = {
+    "PATH": "/usr/sbin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+}
+
+KNOWN_STATUSES = frozenset(
+    {
+        "running",
+        "stopped",
+        "paused",
+        "suspended",
+        "internal-error",
+        "prelaunch",
+        "hibernated",
+        "unknown",
+    }
+)
+_HEADER_RE = re.compile(r"^\s*VMID\b", re.IGNORECASE)
+
+
+def _scrub_environment() -> None:
+    dangerous_prefixes = ("PYTHON", "PERL", "RUBY", "NODE_", "JAVA_")
+    dangerous_exact = {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "LD_DEBUG",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "IFS",
+        "CDPATH",
+        "ENV",
+        "BASH_ENV",
+        "SHELLOPTS",
+        "PS4",
+        "PROMPT_COMMAND",
+        "GLOBIGNORE",
+    }
+    for key in list(os.environ):
+        if key in dangerous_exact or key.startswith(dangerous_prefixes):
+            os.environ.pop(key, None)
+
+
+def _log(category: str, detail: str = "") -> None:
+    if detail:
+        sys.stderr.write(f"{LOG_TAG}: {category} {detail}\n")
+    else:
+        sys.stderr.write(f"{LOG_TAG}: {category}\n")
+
+
+def _load_allowlist() -> frozenset[int] | None:
+    try:
+        if not ALLOWLIST_PATH.is_file():
+            return None
+        text = ALLOWLIST_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    allowed: set[int] = set()
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not line.isdigit() or (len(line) > 1 and line.startswith("0")):
+            _log("configuration_error", f"malformed_line={lineno}")
+            return None
+        try:
+            value = int(line)
+        except ValueError:
+            return None
+        if value <= 0 or value > MAX_VMID:
+            _log("configuration_error", f"out_of_range_line={lineno}")
+            return None
+        allowed.add(value)
+
+    if not allowed:
+        return None
+    return frozenset(allowed)
+
+
+def _coerce_int(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_qm_list_json(payload: str) -> list[dict[str, object]]:
+    data = json.loads(payload)
+    if not isinstance(data, list):
+        raise ValueError("expected list")
+    machines: list[dict[str, object]] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        raw_vmid = entry.get("vmid")
+        try:
+            vmid = int(raw_vmid)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if vmid <= 0 or vmid > MAX_VMID:
+            continue
+        status = str(entry.get("status") or "unknown").strip().lower() or "unknown"
+        uptime = _coerce_int(entry.get("uptime"))
+        # Only the three safe fields — never name, pid, mem, etc.
+        machines.append({"vmid": vmid, "status": status, "uptime": uptime})
+    return machines
+
+
+def _parse_qm_list_text(output: str) -> list[dict[str, object]]:
+    machines: list[dict[str, object]] = []
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line or _HEADER_RE.match(raw_line):
+            continue
+        tokens = line.split()
+        if len(tokens) < 2:
+            continue
+        try:
+            vmid = int(tokens[0])
+        except ValueError:
+            continue
+        if vmid <= 0 or vmid > MAX_VMID:
+            continue
+        status_index: int | None = None
+        for index in range(1, len(tokens)):
+            if tokens[index].lower() in KNOWN_STATUSES:
+                status_index = index
+                break
+        if status_index is None:
+            status = tokens[2].lower() if len(tokens) > 2 else "unknown"
+        else:
+            status = tokens[status_index].lower()
+        machines.append({"vmid": vmid, "status": status, "uptime": None})
+    return machines
+
+
+def _run_qm_list() -> tuple[int, list[dict[str, object]] | None]:
+    """Return (exit_code, machines). machines is None on failure."""
+    if not Path(QM_BINARY).is_file():
+        return 6, None
+
+    json_cmd = [QM_BINARY, "list", "--output-format", "json"]
+    try:
+        completed = subprocess.run(
+            json_cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=SAFE_CWD,
+            env=dict(SAFE_ENV),
+        )
+    except subprocess.TimeoutExpired:
+        return 5, None
+    except OSError:
+        return 7, None
+
+    if completed.returncode == 0 and completed.stdout.strip().startswith(("[", "{")):
+        try:
+            return 0, _parse_qm_list_json(completed.stdout)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            pass
+
+    text_cmd = [QM_BINARY, "list"]
+    try:
+        completed = subprocess.run(
+            text_cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=SAFE_CWD,
+            env=dict(SAFE_ENV),
+        )
+    except subprocess.TimeoutExpired:
+        return 5, None
+    except OSError:
+        return 7, None
+
+    if completed.returncode != 0:
+        return 4, None
+    return 0, _parse_qm_list_text(completed.stdout)
+
+
+def main(argv: list[str]) -> int:
+    _scrub_environment()
+    try:
+        os.chdir(SAFE_CWD)
+    except OSError:
+        pass
+
+    if len(argv) != 1:
+        _log("invalid_request")
+        return 2
+
+    allowlist = _load_allowlist()
+    if allowlist is None:
+        _log("configuration_error")
+        return 6
+
+    code, machines = _run_qm_list()
+    if machines is None:
+        _log(
+            {
+                4: "command_failed",
+                5: "timeout",
+                6: "configuration_error",
+                7: "unexpected_error",
+            }.get(code, "command_failed")
+        )
+        return code
+
+    filtered = [
+        {
+            "vmid": m["vmid"],
+            "status": m["status"],
+            "uptime": m["uptime"],  # null when unavailable (typical for stopped)
+        }
+        for m in machines
+        if isinstance(m["vmid"], int) and m["vmid"] in allowlist
+    ]
+    filtered.sort(key=lambda item: int(item["vmid"]))  # type: ignore[arg-type]
+
+    # Machine-readable stdout only — never raw qm output.
+    sys.stdout.write(json.dumps(filtered, separators=(",", ":")))
+    sys.stdout.write("\n")
+    _log("success", f"count={len(filtered)}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv))
+    except SystemExit:
+        raise
+    except Exception:
+        _log("unexpected_error")
+        raise SystemExit(7)

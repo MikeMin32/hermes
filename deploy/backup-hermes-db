@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Safe SQLite backup for Hermes Relay.
+#
+# Uses the SQLite online backup API via the sqlite3 CLI so a live database is
+# not copied with a plain `cp`. Does not print record contents.
+#
+# Example:
+#   sudo -u hermes /opt/hermes/deploy/backup-hermes-db
+#
+# Environment (optional):
+#   HERMES_DATABASE_PATH   default: /var/lib/hermes-relay/hermes.db
+#   HERMES_BACKUP_DIR      default: /var/lib/hermes-relay/backups
+#   HERMES_BACKUP_KEEP_DAYS default: 14
+#
+set -euo pipefail
+
+DB_PATH="${HERMES_DATABASE_PATH:-/var/lib/hermes-relay/hermes.db}"
+BACKUP_DIR="${HERMES_BACKUP_DIR:-/var/lib/hermes-relay/backups}"
+KEEP_DAYS="${HERMES_BACKUP_KEEP_DAYS:-14}"
+
+umask 077
+
+if [[ ! -f "$DB_PATH" ]]; then
+  echo "backup failed: database not found" >&2
+  exit 1
+fi
+
+if ! command -v sqlite3 >/dev/null 2>&1; then
+  echo "backup failed: sqlite3 is required" >&2
+  exit 1
+fi
+
+mkdir -p "$BACKUP_DIR"
+chmod 0750 "$BACKUP_DIR" 2>/dev/null || true
+
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+target="${BACKUP_DIR}/hermes-${stamp}.db"
+
+# Online backup into a new file; never emit SQL row data.
+if ! sqlite3 "$DB_PATH" ".backup '${target}'" >/dev/null 2>&1; then
+  echo "backup failed: unable to create consistent copy" >&2
+  rm -f "$target" 2>/dev/null || true
+  exit 1
+fi
+
+chmod 0600 "$target" 2>/dev/null || true
+
+# Optional retention prune (files only; never touches the live DB).
+if [[ "$KEEP_DAYS" =~ ^[0-9]+$ ]] && (( KEEP_DAYS > 0 )); then
+  find "$BACKUP_DIR" -type f -name 'hermes-*.db' -mtime "+${KEEP_DAYS}" -delete 2>/dev/null || true
+fi
+
+echo "backup ok"
+exit 0

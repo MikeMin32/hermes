@@ -1,0 +1,198 @@
+#!/usr/bin/python3
+# Self-contained root-owned helper. Does NOT import Hermes project modules.
+"""Hermes Relay privileged VM control helper.
+
+Install as ``/usr/local/sbin/hermes-vm-control`` (root:root, mode 0755/0750).
+
+Usage (only)::
+
+    hermes-vm-control start <vmid>
+    hermes-vm-control shutdown <vmid>
+    hermes-vm-control reboot <vmid>
+
+Allowlist: ``/etc/hermes-relay/allowed-vms`` (root-owned; one VMID per line).
+Missing, empty, or malformed allowlist → fail closed (configuration_error).
+
+Graceful operations only: ``qm start|shutdown|reboot``. Never stop/reset/destroy.
+
+Exit codes:
+    0  success
+    2  invalid_request
+    3  not_allowed
+    4  command_failed
+    5  timeout
+    6  configuration_error
+    7  unexpected_error
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Hard-coded constants — no env overrides for paths or binaries in production.
+# ---------------------------------------------------------------------------
+ALLOWED_OPS = frozenset({"start", "shutdown", "reboot"})
+QM_BINARY = "/usr/sbin/qm"
+ALLOWLIST_PATH = Path("/etc/hermes-relay/allowed-vms")
+MAX_VMID = 999_999_999
+LOG_TAG = "hermes-vm-control"
+SAFE_CWD = "/"
+SAFE_ENV = {
+    "PATH": "/usr/sbin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+}
+
+
+def _scrub_environment() -> None:
+    """Drop variables that could alter interpreter or dynamic linker behaviour."""
+    dangerous_prefixes = ("PYTHON", "PERL", "RUBY", "NODE_", "JAVA_")
+    dangerous_exact = {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "LD_DEBUG",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "IFS",
+        "CDPATH",
+        "ENV",
+        "BASH_ENV",
+        "SHELLOPTS",
+        "PS4",
+        "PROMPT_COMMAND",
+        "GLOBIGNORE",
+    }
+    for key in list(os.environ):
+        if key in dangerous_exact or key.startswith(dangerous_prefixes):
+            os.environ.pop(key, None)
+
+
+def _log(category: str, detail: str = "") -> None:
+    """Safe stderr log: categories only, no raw qm output or paths from guests."""
+    if detail:
+        sys.stderr.write(f"{LOG_TAG}: {category} {detail}\n")
+    else:
+        sys.stderr.write(f"{LOG_TAG}: {category}\n")
+
+
+def _parse_vmid(raw: str) -> int | None:
+    if not raw or not raw.isdigit():
+        return None
+    if len(raw) > 1 and raw.startswith("0"):
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    if value <= 0 or value > MAX_VMID:
+        return None
+    return value
+
+
+def _load_allowlist() -> frozenset[int] | None:
+    """Load root-owned allowlist. ``None`` means configuration_error (fail closed)."""
+    try:
+        if not ALLOWLIST_PATH.is_file():
+            return None
+        text = ALLOWLIST_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    allowed: set[int] = set()
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        # Exactly one integer token per line — no CSV, no ranges.
+        if not line.isdigit() or (len(line) > 1 and line.startswith("0")):
+            _log("configuration_error", f"malformed_line={lineno}")
+            return None
+        try:
+            value = int(line)
+        except ValueError:
+            return None
+        if value <= 0 or value > MAX_VMID:
+            _log("configuration_error", f"out_of_range_line={lineno}")
+            return None
+        allowed.add(value)
+
+    if not allowed:
+        return None
+    return frozenset(allowed)
+
+
+def main(argv: list[str]) -> int:
+    _scrub_environment()
+    try:
+        os.chdir(SAFE_CWD)
+    except OSError:
+        pass
+
+    if len(argv) != 3:
+        _log("invalid_request")
+        return 2
+
+    operation = argv[1].strip().lower()
+    if operation not in ALLOWED_OPS:
+        _log("invalid_request")
+        return 2
+
+    vmid = _parse_vmid(argv[2].strip())
+    if vmid is None:
+        _log("invalid_request")
+        return 2
+
+    allowlist = _load_allowlist()
+    if allowlist is None:
+        _log("configuration_error")
+        return 6
+    if vmid not in allowlist:
+        # Do not reveal whether the VM exists on the host.
+        _log("not_allowed", f"vmid={vmid}")
+        return 3
+
+    if not Path(QM_BINARY).is_file():
+        _log("configuration_error")
+        return 6
+
+    # Fixed argv only — never shell, never force/stop/reset/destroy.
+    cmd = [QM_BINARY, operation, str(vmid)]
+    try:
+        completed = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=SAFE_CWD,
+            env=dict(SAFE_ENV),
+        )
+    except subprocess.TimeoutExpired:
+        _log("timeout", f"op={operation} vmid={vmid}")
+        return 5
+    except OSError:
+        _log("unexpected_error", f"op={operation} vmid={vmid}")
+        return 7
+
+    if completed.returncode == 0:
+        _log("success", f"op={operation} vmid={vmid}")
+        return 0
+
+    # Never print raw qm stdout/stderr.
+    _log("command_failed", f"op={operation} vmid={vmid} rc={completed.returncode}")
+    return 4
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv))
+    except SystemExit:
+        raise
+    except Exception:
+        _log("unexpected_error")
+        raise SystemExit(7)

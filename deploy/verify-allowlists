@@ -1,0 +1,98 @@
+#!/usr/bin/python3
+"""Compare bot HERMES_VM_ALLOWLIST with the root-owned helper allowlist.
+
+Usage (as root, or with read access to both files)::
+
+    sudo deploy/verify-allowlists /opt/hermes/.env /etc/hermes-relay/allowed-vms
+
+Exits 0 when the sets match, 1 when they differ or cannot be read.
+Does not print bot tokens or unrelated environment variables.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+MAX_VMID = 999_999_999
+
+
+def _parse_env_allowlist(env_path: Path) -> set[int] | None:
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    raw = None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("HERMES_VM_ALLOWLIST="):
+            raw = stripped.split("=", 1)[1].strip().strip("'\"")
+            break
+    if not raw:
+        return None
+    values: set[int] = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit() or (len(part) > 1 and part.startswith("0")):
+            return None
+        value = int(part)
+        if value <= 0 or value > MAX_VMID:
+            return None
+        values.add(value)
+    return values or None
+
+
+def _parse_file_allowlist(path: Path) -> set[int] | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    values: set[int] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not line.isdigit() or (len(line) > 1 and line.startswith("0")):
+            return None
+        value = int(line)
+        if value <= 0 or value > MAX_VMID:
+            return None
+        values.add(value)
+    return values or None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        sys.stderr.write(
+            "usage: verify-allowlists <bot.env> </etc/hermes-relay/allowed-vms>\n"
+        )
+        return 1
+    env_path = Path(argv[1])
+    file_path = Path(argv[2])
+    bot = _parse_env_allowlist(env_path)
+    helper = _parse_file_allowlist(file_path)
+    if bot is None:
+        sys.stderr.write("error: could not parse HERMES_VM_ALLOWLIST from bot env\n")
+        return 1
+    if helper is None:
+        sys.stderr.write("error: could not parse helper allowlist file\n")
+        return 1
+    if bot == helper:
+        sys.stdout.write(f"ok: allowlists match ({len(bot)} VM IDs)\n")
+        return 0
+    only_bot = sorted(bot - helper)
+    only_helper = sorted(helper - bot)
+    sys.stderr.write("error: allowlists differ\n")
+    if only_bot:
+        sys.stderr.write(f"  only in bot env: {only_bot}\n")
+    if only_helper:
+        sys.stderr.write(f"  only in helper file: {only_helper}\n")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

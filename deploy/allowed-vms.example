@@ -1,0 +1,20 @@
+# Hermes Relay — root-owned VM allowlist
+#
+# Install:
+#   sudo install -d -o root -g root -m 0755 /etc/hermes-relay
+#   sudo install -o root -g root -m 0644 deploy/allowed-vms.example \
+#       /etc/hermes-relay/allowed-vms
+#   sudoedit /etc/hermes-relay/allowed-vms
+#
+# Format:
+#   - one positive integer VM ID per line
+#   - blank lines and comments (# ...) are ignored
+#   - no ranges, no commas, no names
+#
+# This file must match HERMES_VM_ALLOWLIST in the bot .env.
+# Ownership: root:root. Mode: 0644 or stricter. Not writable by hermes.
+
+101
+102
+107
+108

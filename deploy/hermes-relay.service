@@ -1,0 +1,55 @@
+[Unit]
+Description=Hermes Relay - Telegram control panel for Proxmox VMs and expirations
+Documentation=file:///opt/hermes/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hermes
+Group=hermes
+WorkingDirectory=/opt/hermes
+
+# Secrets live only in this file. It must be owned by root:hermes with mode 0640.
+EnvironmentFile=/opt/hermes/.env
+
+ExecStart=/opt/hermes/venv/bin/python /opt/hermes/app.py
+
+Restart=on-failure
+RestartSec=10
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hermes-relay
+
+# ---------------------------------------------------------------------------
+# Hardening
+#
+# NoNewPrivileges=no is required because the bot uses `sudo -n` to invoke the
+# root-owned helpers. Compensating controls:
+#   * hermes may execute only the two exact helper paths (see sudoers.example)
+#   * helpers are root-owned, not writable by hermes
+#   * helpers enforce a root-owned VM allowlist and sanitize their environment
+#   * the bot never invokes /usr/sbin/qm directly
+#   * ProtectSystem=strict + ReadWritePaths limited to app + state directories
+# ---------------------------------------------------------------------------
+NoNewPrivileges=no
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+# Application code under /opt/hermes and the SQLite state directory.
+ReadWritePaths=/opt/hermes /var/lib/hermes-relay
+ReadOnlyPaths=/usr/local/sbin/hermes-vm-control /usr/local/sbin/hermes-vm-list /etc/hermes-relay
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,43 @@
+# ---------------------------------------------------------------------------
+# Hermes Relay - least-privilege sudo rules for the two helpers only
+#
+# Install with:
+#   sudo cp deploy/sudoers.example /etc/sudoers.d/hermes-relay
+#   sudo chmod 0440 /etc/sudoers.d/hermes-relay
+#   sudo visudo -c -f /etc/sudoers.d/hermes-relay      # ALWAYS validate first
+#
+# The bot process must remain the unprivileged `hermes` user and must never
+# run as root.
+# ---------------------------------------------------------------------------
+
+# Reset the environment, forbid SETENV, and force a secure PATH.
+Defaults:hermes env_reset,!setenv,secure_path="/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Exact helper executables only — absolute paths, no wildcards, no SETENV.
+Cmnd_Alias HERMES_HELPERS = \
+    /usr/local/sbin/hermes-vm-list, \
+    /usr/local/sbin/hermes-vm-control
+
+hermes ALL=(root) NOPASSWD: HERMES_HELPERS
+
+# Validate after install:
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-control
+#   sudo -l -U hermes
+#
+# Expected: helpers run without a password prompt; `sudo -l -U hermes` shows
+# only the two helper paths above.
+
+
+# ===========================================================================
+# Explicitly NOT granted
+# ===========================================================================
+#
+#   * /usr/sbin/qm *
+#   * /usr/sbin/qm (any form)
+#   * /usr/bin/python* /usr/bin/python3 *
+#   * /bin/sh /bin/bash /usr/bin/sudoedit
+#   * ALL
+#   * SETENV
+#   * qm start|shutdown|reboot|stop|reset|destroy|set|clone|migrate
+#   * any shell, editor, or interpreter with a user-supplied argument
