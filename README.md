@@ -74,8 +74,8 @@ later through migrations.
    - **10 VM list/details reads / 60 seconds** (helper-backed reads)
    Concurrent list callbacks coalesce to one in-flight helper call.
 9. **Graceful only**: `qm start|shutdown|reboot`. No force stop/reset/destroy
-   fallback on timeout or failure. Listing is **JSON-only** (no text `qm list`
-   fallback).
+   fallback on timeout or failure. Listing is **JSON-only** via
+   `pvesh get /nodes/<node>/qemu` (no text `qm list` fallback).
 10. **Broad `qm *` sudo is forbidden.** List helper is zero-argument in sudoers;
     control argv is validated inside the root-owned helper (no fragile wildcards).
 11. **Production startup** requires the bot allowlist and

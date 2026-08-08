@@ -106,8 +106,9 @@ def test_no_shell_true_os_system_eval() -> None:
 
 
 def test_helpers_do_not_reference_opt_hermes_or_project_imports() -> None:
-    for name in ("hermes-vm-control", "hermes-vm-list"):
-        source = (ROOT / "deploy" / name).read_text(encoding="utf-8")
+    control = (ROOT / "deploy" / "hermes-vm-control").read_text(encoding="utf-8")
+    listing = (ROOT / "deploy" / "hermes-vm-list").read_text(encoding="utf-8")
+    for source in (control, listing):
         assert "/opt/hermes" not in source
         assert "from bot" not in source
         assert "from services" not in source
@@ -115,9 +116,12 @@ def test_helpers_do_not_reference_opt_hermes_or_project_imports() -> None:
         assert "shell=True" not in source
         assert "os.system" not in source
         assert "eval(" not in source
-        assert 'QM_BINARY = "/usr/sbin/qm"' in source
         assert "LD_PRELOAD" in source  # environment scrub list
         assert "dangerous_prefixes" in source or "PYTHON" in source
+    assert 'QM_BINARY = "/usr/sbin/qm"' in control
+    assert 'PVESH_BINARY = "/usr/bin/pvesh"' in listing
+    assert "/usr/sbin/qm" not in listing
+    assert "QM_BINARY" not in listing
 
 
 def test_sudoers_least_privilege() -> None:

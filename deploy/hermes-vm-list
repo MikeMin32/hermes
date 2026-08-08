@@ -8,13 +8,19 @@ Usage (exactly, no arguments)::
 
     hermes-vm-list
 
-Reads ``/etc/hermes-relay/allowed-vms``, runs ``/usr/sbin/qm list --output-format json``,
+Reads ``/etc/hermes-relay/allowed-vms``, runs the local Proxmox API CLI::
+
+    /usr/bin/pvesh get /nodes/<node>/qemu --output-format json
+
 and prints JSON containing only allowlisted VMs with fields ``vmid``, ``status``,
 ``uptime``.
 
+The node name is resolved from the local hostname and validated before it is
+placed into the argv path element. There is no shell interpolation.
+
 Stopped / unknown uptime → ``uptime`` is ``null``.
 
-JSON-only: there is no human-readable ``qm list`` text fallback. If the structured
+JSON-only: there is no human-readable text listing fallback. If the structured
 command fails, returns invalid JSON, or has an unexpected shape, the helper
 exits non-zero.
 
@@ -29,13 +35,16 @@ Exit codes:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
-QM_BINARY = "/usr/sbin/qm"
+PVESH_BINARY = "/usr/bin/pvesh"
 ALLOWLIST_PATH = Path("/etc/hermes-relay/allowed-vms")
 MAX_VMID = 999_999_999
 LOG_TAG = "hermes-vm-list"
@@ -46,7 +55,10 @@ SAFE_ENV = {
     "LC_ALL": "C.UTF-8",
 }
 
-# Status values Hermes understands. Unknown qm statuses are never echoed.
+# Proxmox node names: short hostname characters only — no path/shell metacharacters.
+_NODE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
+
+# Status values Hermes understands. Unknown statuses are never echoed.
 KNOWN_STATUSES = frozenset(
     {
         "running",
@@ -121,6 +133,23 @@ def _load_allowlist() -> frozenset[int] | None:
     return frozenset(allowed)
 
 
+def _resolve_node_name() -> str | None:
+    """Return a validated short hostname suitable for /nodes/<node>/qemu."""
+    try:
+        raw = socket.gethostname()
+    except OSError:
+        return None
+    if not isinstance(raw, str):
+        return None
+    # Use the short name only (before the first dot).
+    node = raw.strip().split(".", 1)[0]
+    if not node or not _NODE_NAME_RE.fullmatch(node):
+        return None
+    if "/" in node or "\\" in node or ".." in node:
+        return None
+    return node
+
+
 def _coerce_int(value: object) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -139,11 +168,11 @@ def _normalise_status(raw: object) -> str | None:
         return None
     if status in KNOWN_STATUSES:
         return status
-    # Fail closed on interpretation: do not pass through arbitrary qm strings.
+    # Fail closed on interpretation: do not pass through arbitrary status strings.
     return None
 
 
-def _parse_qm_list_json(payload: str) -> list[dict[str, object]]:
+def _parse_qemu_list_json(payload: str) -> list[dict[str, object]]:
     data = json.loads(payload)
     if not isinstance(data, list):
         raise ValueError("expected list")
@@ -169,19 +198,36 @@ def _parse_qm_list_json(payload: str) -> list[dict[str, object]]:
             # Unknown / malformed status — omit the VM rather than echo the string.
             continue
         uptime = _coerce_int(entry.get("uptime"))
+        # Only the three safe fields — never name, mem, cpu, net, etc.
         machines.append({"vmid": vmid, "status": status, "uptime": uptime})
     return machines
 
 
-def _run_qm_list_json() -> tuple[int, list[dict[str, object]] | None]:
+def _build_pvesh_command(node: str) -> list[str]:
+    """Fixed argv list — never a shell string."""
+    return [
+        PVESH_BINARY,
+        "get",
+        f"/nodes/{node}/qemu",
+        "--output-format",
+        "json",
+    ]
+
+
+def _run_pvesh_qemu_list() -> tuple[int, list[dict[str, object]] | None]:
     """Return (exit_code, machines). machines is None on failure."""
-    if not Path(QM_BINARY).is_file():
+    if not Path(PVESH_BINARY).is_file():
         return 6, None
 
-    json_cmd = [QM_BINARY, "list", "--output-format", "json"]
+    node = _resolve_node_name()
+    if node is None:
+        _log("configuration_error", "invalid_node")
+        return 6, None
+
+    cmd = _build_pvesh_command(node)
     try:
         completed = subprocess.run(
-            json_cmd,
+            cmd,
             check=False,
             capture_output=True,
             text=True,
@@ -202,17 +248,15 @@ def _run_qm_list_json() -> tuple[int, list[dict[str, object]] | None]:
         return 4, None
 
     try:
-        return 0, _parse_qm_list_json(completed.stdout)
+        return 0, _parse_qemu_list_json(completed.stdout)
     except (json.JSONDecodeError, ValueError, TypeError):
         return 4, None
 
 
 def main(argv: list[str]) -> int:
     _scrub_environment()
-    try:
+    with contextlib.suppress(OSError):
         os.chdir(SAFE_CWD)
-    except OSError:
-        pass
 
     if len(argv) != 1:
         _log("invalid_request")
@@ -223,7 +267,7 @@ def main(argv: list[str]) -> int:
         _log("configuration_error")
         return 6
 
-    code, machines = _run_qm_list_json()
+    code, machines = _run_pvesh_qemu_list()
     if machines is None:
         _log(
             {
@@ -246,7 +290,7 @@ def main(argv: list[str]) -> int:
     ]
     filtered.sort(key=lambda item: int(item["vmid"]))  # type: ignore[arg-type]
 
-    # Machine-readable stdout only — never raw qm output.
+    # Machine-readable stdout only — never raw pvesh output.
     sys.stdout.write(json.dumps(filtered, separators=(",", ":")))
     sys.stdout.write("\n")
     _log("success", f"count={len(filtered)}")
@@ -260,4 +304,4 @@ if __name__ == "__main__":
         raise
     except Exception:
         _log("unexpected_error")
-        raise SystemExit(7)
+        raise SystemExit(7) from None
