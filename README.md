@@ -132,7 +132,7 @@ idempotently. Soft archive is the default removal path; permanent deletion is
 not exposed in the Telegram UI.
 
 Dates are stored as ISO `YYYY-MM-DD`. “Today”, days remaining, and reminder
-scheduling use `HERMES_TIMEZONE` (default `Europe/Kyiv`).
+scheduling use `HERMES_TIMEZONE` (default `UTC`).
 
 ---
 
@@ -170,31 +170,38 @@ pagination, and parameterized SQL only.
 
 ## Reminders
 
-Default global schedule:
+Daily UTC digest schedule:
 
 ```text
-30 / 14 / 7 / 3 / 1 days before, on expiration day, daily after expiration
+Start 7 calendar days before expiration
+Then once every UTC day (including overdue)
+Until renewed / paused / archived / reminders disabled
+Notification time: 07:30 UTC
 ```
+
+At most one Telegram digest per allowed recipient per UTC day. Multiple records
+are batched into that digest (split across messages only if Telegram’s size
+limit would be exceeded). If nothing needs attention, nothing is sent.
 
 Reminder settings menu:
 
 ```text
-🌍 Global defaults
-🧾 Per-record overrides
+🌍 Reminder schedule
 🕐 Notification time
 📆 Expiring-soon window
 ```
 
 The async scheduler starts with the bot, checks every
 `REMINDER_CHECK_INTERVAL_SECONDS` (default 300), and stops on shutdown.
-Delivery state is database-backed (`sent_reminders` unique per item /
-expiration cycle / kind / offset / recipient). Restarts do not resend completed
-reminders. Failed sends are not marked successful; retries are bounded.
-Missed reminders may catch up within `REMINDER_CATCHUP_WINDOW_HOURS`.
+Polling interval is not notification frequency. Delivery state is
+database-backed (`sent_reminders` with kind `daily` and a UTC date key).
+Restarts do not resend today’s digest. A missed 07:30 UTC run may catch up later
+the same UTC day within `REMINDER_CATCHUP_WINDOW_HOURS`; prior days are never
+replayed.
 
-Recipients are exactly `ALLOWED_USER_IDS`. One user’s delivery failure does not
-block others. Reminder messages never include notes. “Remind tomorrow” creates a
-per-user snooze without disabling regular rules.
+Recipients are exactly `ALLOWED_USER_IDS`. Digests never include notes.
+“Remind tomorrow” suppresses that record for the current recipient until the
+next UTC day without creating a second message stream.
 
 ---
 
@@ -211,13 +218,12 @@ See [`.env.example`](.env.example).
 | `HERMES_VM_ALLOWLIST` | — | **Required when VM feature enabled** |
 | `HELPER_COMMAND_PREFIX` | `sudo,-n` | Required when VM feature enabled |
 | `HERMES_DATABASE_PATH` | `/var/lib/hermes-relay/hermes.db` | Absolute (or `./.local/...` in development) |
-| `HERMES_TIMEZONE` | `Europe/Kyiv` | Validated IANA zone |
+| `HERMES_TIMEZONE` | `UTC` | Validated IANA zone (reminders use UTC) |
 | `EXPIRING_SOON_DAYS` | `30` | 1–365 |
 | `REMINDER_CHECK_INTERVAL_SECONDS` | `300` | 30–3600 (dev may use 30) |
-| `REMINDER_NOTIFICATION_TIME` | `09:00` | `HH:MM` local |
-| `REMINDER_DEFAULT_OFFSETS` | `30,14,7,3,1,0` | Day offsets |
-| `REMINDER_DAILY_AFTER_EXPIRATION` | `true` | |
-| `REMINDER_CATCHUP_WINDOW_HOURS` | `36` | |
+| `REMINDER_NOTIFICATION_TIME` | `07:30` | `HH:MM` in `HERMES_TIMEZONE` |
+| `REMINDER_START_DAYS_BEFORE` | `7` | Daily digest start window |
+| `REMINDER_CATCHUP_WINDOW_HOURS` | `36` | Same-UTC-day catch-up only |
 | `EXPIRATION_PAGE_SIZE` | `8` | 5–10 |
 | `EXPIRATION_NOTES_MAX_LENGTH` | `500` | |
 | `RATE_LIMIT_MAX_CALLS` | `3` | |

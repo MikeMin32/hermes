@@ -154,7 +154,16 @@ async def open_menu_section(
         return
     if menu == ExpMenu.SETTINGS:
         await state.clear()
-        await edit_callback_message(callback, render_reminder_settings(), settings_keyboard())
+        time_s = await services.reminders.get_notification_time()
+        await edit_callback_message(
+            callback,
+            render_reminder_settings(
+                start_days=services.settings.reminder_start_days_before,
+                time_s=time_s,
+                tz=services.settings.timezone,
+            ),
+            settings_keyboard(),
+        )
 
 
 async def open_type_list(
@@ -519,31 +528,6 @@ async def handle_confirm(
         )
         return
 
-    if action.kind == ExpPendingKind.GLOBAL_REMINDERS:
-        try:
-            offsets = tuple(int(x) for x in action.payload["offsets"])
-            daily = bool(action.payload["daily_after"])
-            rules = await services.expiration.update_global_rules(
-                user_id=user.id, offsets=offsets, daily_after_expiration=daily
-            )
-        except ExpirationServiceFault:
-            await edit_callback_message(
-                callback, errors.UNABLE_UPDATE_REMINDERS, settings_keyboard()
-            )
-            return
-        time_s = await services.reminders.get_notification_time()
-        await edit_callback_message(
-            callback,
-            render_global_defaults(
-                rules.offsets,
-                rules.daily_after_expiration,
-                services.settings.timezone,
-                time_s,
-            ),
-            settings_keyboard(),
-        )
-        return
-
 
 async def handle_cancel(
     callback: CallbackQuery,
@@ -563,7 +547,16 @@ async def handle_cancel(
         )
         return
     if target == "settings":
-        await edit_callback_message(callback, render_reminder_settings(), settings_keyboard())
+        time_s = await services.reminders.get_notification_time()
+        await edit_callback_message(
+            callback,
+            render_reminder_settings(
+                start_days=services.settings.reminder_start_days_before,
+                time_s=time_s,
+                tz=services.settings.timezone,
+            ),
+            settings_keyboard(),
+        )
         return
     await edit_callback_message(callback, render_expirations_menu(), expirations_menu_keyboard())
 
@@ -683,6 +676,9 @@ async def pick_reminder(
     await acknowledge(callback)
     data = await state.get_data()
     mode = ReminderMode(callback_data.choice.value)
+    # CUSTOM is treated as enabled (legacy enum retained for old rows).
+    if mode == ReminderMode.CUSTOM:
+        mode = ReminderMode.GLOBAL
     if data.get("edit_reminders") and data.get("edit_item_id"):
         user = callback.from_user
         if user is None:
@@ -808,11 +804,7 @@ async def _preview_create(
         )
         return
     renewal_label = _renewal_label(value, unit)
-    reminder_label = {
-        ReminderMode.GLOBAL: "Global defaults",
-        ReminderMode.CUSTOM: "Custom reminders",
-        ReminderMode.NONE: "No reminders",
-    }[mode]
+    reminder_label = _reminder_label(mode)
     if not services.rate_limiter.allow(user.id):
         await acknowledge(callback, errors.RATE_LIMITED, alert=True)
         return
@@ -883,15 +875,17 @@ async def _preview_create_message(
             name=name,
             expires=expires,
             renewal=_renewal_label(value, unit),
-            reminders={
-                ReminderMode.GLOBAL: "Global defaults",
-                ReminderMode.CUSTOM: "Custom reminders",
-                ReminderMode.NONE: "No reminders",
-            }[mode],
+            reminders=_reminder_label(mode),
             notes=notes,
         ),
         create_confirm_keyboard(pending.action_id),
     )
+
+
+def _reminder_label(mode: ReminderMode) -> str:
+    if mode == ReminderMode.NONE:
+        return "Disabled"
+    return "Enabled (daily digest)"
 
 
 def _renewal_label(value: int | None, unit: RenewalUnit) -> str:
@@ -1057,21 +1051,16 @@ async def open_settings(
     await acknowledge(callback)
     section = callback_data.section
     if section == "global":
-        rules = await services.expiration.ensure_global_rules()
         time_s = await services.reminders.get_notification_time()
         await edit_callback_message(
             callback,
             render_global_defaults(
-                rules.offsets,
-                rules.daily_after_expiration,
-                services.settings.timezone,
-                time_s,
-            )
-            + "\n\nTo change offsets, send a comma-separated list of day offsets "
-            "(0 = on expiration day), e.g. <code>30,14,7,3,1,0</code>",
-            back_to_expirations_keyboard(),
+                start_days=services.settings.reminder_start_days_before,
+                tz=services.settings.timezone,
+                time_s=time_s,
+            ),
+            settings_keyboard(),
         )
-        await state.set_state(ExpirationStates.edit_global_offsets)
         return
     if section == "time":
         time_s = await services.reminders.get_notification_time()
@@ -1079,7 +1068,7 @@ async def open_settings(
         await edit_callback_message(
             callback,
             f"Current notification time: <b>{time_s}</b> {services.settings.timezone}\n\n"
-            "Send a new time as <code>HH:MM</code>.",
+            "Send a new time as <code>HH:MM</code> (UTC).",
             back_to_expirations_keyboard(),
         )
         return
@@ -1092,46 +1081,6 @@ async def open_settings(
             back_to_expirations_keyboard(),
         )
         return
-    if section == "overrides":
-        count = await services.reminder_repo.count_item_overrides()
-        await edit_callback_message(
-            callback,
-            f"🧾 <b>Per-record overrides</b>\n\n{count} record(s) use custom reminder rules.\n"
-            "Open a record → Reminders to change its mode.",
-            settings_keyboard(),
-        )
-        return
-
-
-async def edit_global_offsets_message(
-    message: Message, state: FSMContext, services: ServiceContainer
-) -> None:
-    user = message.from_user
-    if user is None:
-        return
-    try:
-        parts = [int(p.strip()) for p in (message.text or "").split(",") if p.strip()]
-        offsets = services.expiration.normalize_offsets(parts)
-        rules = await services.expiration.ensure_global_rules()
-    except Exception:
-        await safe_send(message, errors.INVALID_VALUE, settings_keyboard())
-        return
-    if not services.rate_limiter.allow(user.id):
-        await safe_send(message, errors.RATE_LIMITED, settings_keyboard())
-        return
-    pending = services.expiration_pending.create(
-        user_id=user.id,
-        kind=ExpPendingKind.GLOBAL_REMINDERS,
-        payload={"offsets": list(offsets), "daily_after": rules.daily_after_expiration},
-    )
-    await state.clear()
-    await safe_send(
-        message,
-        "Update global reminder defaults?\n\n"
-        f"Offsets: {', '.join(str(o) for o in offsets)}\n"
-        f"Daily after expiration: {'enabled' if rules.daily_after_expiration else 'disabled'}",
-        confirm_keyboard(pending.action_id, cancel_target="settings"),
-    )
 
 
 async def edit_time_message(
@@ -1206,7 +1155,6 @@ def build_router() -> Router:
     router.message.register(renew_custom_date_message, ExpirationStates.renew_custom_date)
     router.message.register(edit_time_message, ExpirationStates.edit_notification_time)
     router.message.register(edit_window_message, ExpirationStates.edit_soon_window)
-    router.message.register(edit_global_offsets_message, ExpirationStates.edit_global_offsets)
 
     # Silence unused import warning for edit_fields_keyboard (kept for future edit menu).
     _ = edit_fields_keyboard

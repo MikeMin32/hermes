@@ -79,6 +79,13 @@ class ReminderMode(StrEnum):
 
 
 class ReminderKind(StrEnum):
+    """Delivery kind stored in ``sent_reminders``.
+
+    ``DAILY`` is the current once-per-UTC-day digest entry. Legacy kinds remain
+    for rows written by older Hermes versions and are not used for new sends.
+    """
+
+    DAILY = "daily"
     OFFSET = "offset"
     ON_DAY = "on_day"
     DAILY_AFTER = "daily_after"

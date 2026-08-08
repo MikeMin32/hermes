@@ -1,4 +1,4 @@
-"""Telegram delivery adapter for due expiration reminders."""
+"""Telegram delivery adapter for daily expiration reminder digests."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ import logging
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
 
-from bot.keyboards.expirations import reminder_message_keyboard
-from bot.views.expirations import render_reminder_message
+from bot.keyboards.expirations import digest_message_keyboard
+from bot.views.expirations import render_reminder_digest_parts
 from services.expiration_service import ExpirationService
-from services.reminder_service import DueReminder, ReminderService
+from services.reminder_service import DueDigest, ReminderService
 from utils.logging import log_action
 
 logger = logging.getLogger(__name__)
@@ -21,80 +21,74 @@ def build_deliver(
     reminder_service: ReminderService,
     expiration_service: ExpirationService,
 ):
-    async def deliver(due: DueReminder) -> None:
-        claimed = await reminder_service.mark_sent(due)
+    async def deliver(digest: DueDigest) -> None:
+        claimed = await reminder_service.claim_digest(digest)
         if not claimed:
             return
 
-        text = render_reminder_message(due.item, expiration_service)
-        keyboard = reminder_message_keyboard(due.item.id)
+        parts = render_reminder_digest_parts(claimed)
+        keyboard = digest_message_keyboard()
         try:
-            await bot.send_message(
-                chat_id=due.recipient_user_id,
-                text=text,
-                reply_markup=keyboard,
-            )
-            reminder_service.clear_failure(due.item.id, due.recipient_user_id, due.kind, due.offset)
+            for index, text in enumerate(parts):
+                await bot.send_message(
+                    chat_id=digest.recipient_user_id,
+                    text=text,
+                    reply_markup=keyboard if index == len(parts) - 1 else None,
+                )
+            reminder_service.clear_digest_failure(digest.recipient_user_id, digest.digest_date)
             log_action(
-                user_id=due.recipient_user_id,
+                user_id=digest.recipient_user_id,
                 username=None,
-                action="reminder_sent",
+                action="reminder_digest_sent",
                 result="success",
-                request_id=str(due.item.id),
+                request_id=digest.digest_date.isoformat(),
             )
             await expiration_service._items.write_audit(
-                user_id=due.recipient_user_id,
-                action_type="reminder_sent",
-                record_id=due.item.id,
-                record_type=due.item.item_type.value,
+                user_id=digest.recipient_user_id,
+                action_type="reminder_digest_sent",
+                record_id=None,
+                record_type=None,
                 result_category="success",
-                metadata={"kind": due.kind.value, "offset": due.offset},
+                metadata={
+                    "digest_date": digest.digest_date.isoformat(),
+                    "item_count": len(claimed),
+                    "parts": len(parts),
+                },
             )
         except TelegramForbiddenError:
-            logger.warning(
-                "Reminder forbidden for user_id=%s item_id=%s",
-                due.recipient_user_id,
-                due.item.id,
-            )
-            await _audit_fail(expiration_service, due, "forbidden")
+            logger.warning("Reminder digest forbidden for user_id=%s", digest.recipient_user_id)
+            await _audit_fail(expiration_service, digest, "forbidden")
         except TelegramRetryAfter:
-            await reminder_service.unmark_sent(due)
-            reminder_service.record_failure(
-                due.item.id, due.recipient_user_id, due.kind, due.offset
-            )
-            await _audit_fail(expiration_service, due, "rate_limited")
+            await reminder_service.release_digest(digest, claimed)
+            reminder_service.record_digest_failure(digest.recipient_user_id, digest.digest_date)
+            await _audit_fail(expiration_service, digest, "rate_limited")
         except TelegramAPIError:
-            await reminder_service.unmark_sent(due)
-            reminder_service.record_failure(
-                due.item.id, due.recipient_user_id, due.kind, due.offset
-            )
-            await _audit_fail(expiration_service, due, "telegram_error")
+            await reminder_service.release_digest(digest, claimed)
+            reminder_service.record_digest_failure(digest.recipient_user_id, digest.digest_date)
+            await _audit_fail(expiration_service, digest, "telegram_error")
         except Exception:
-            await reminder_service.unmark_sent(due)
-            reminder_service.record_failure(
-                due.item.id, due.recipient_user_id, due.kind, due.offset
-            )
+            await reminder_service.release_digest(digest, claimed)
+            reminder_service.record_digest_failure(digest.recipient_user_id, digest.digest_date)
             logger.error(
-                "Reminder delivery failed user_id=%s item_id=%s",
-                due.recipient_user_id,
-                due.item.id,
+                "Reminder digest delivery failed user_id=%s",
+                digest.recipient_user_id,
             )
-            await _audit_fail(expiration_service, due, "internal")
+            await _audit_fail(expiration_service, digest, "internal")
 
     return deliver
 
 
 async def _audit_fail(
-    expiration_service: ExpirationService, due: DueReminder, category: str
+    expiration_service: ExpirationService, digest: DueDigest, category: str
 ) -> None:
     try:
         await expiration_service._items.write_audit(
-            user_id=due.recipient_user_id,
-            action_type="reminder_failed",
-            record_id=due.item.id,
-            record_type=due.item.item_type.value,
+            user_id=digest.recipient_user_id,
+            action_type="reminder_digest_failed",
+            record_id=None,
+            record_type=None,
             result_category=category,
-            metadata={"kind": due.kind.value},
+            metadata={"digest_date": digest.digest_date.isoformat()},
         )
     except Exception:
-        logger.debug("Could not write reminder_failed audit")
+        logger.debug("Could not write reminder_digest_failed audit")

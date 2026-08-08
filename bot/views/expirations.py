@@ -7,6 +7,12 @@ from datetime import date
 
 from models.expiration import ExpirationItem, ItemType, ReminderMode, UrgencyBucket
 from services.expiration_service import ExpirationService
+from services.reminder_service import (
+    DIGEST_SPLIT_MARGIN,
+    TELEGRAM_MESSAGE_LIMIT,
+    DigestEntry,
+    digest_status_label,
+)
 from utils.dates import format_date_display
 from utils.formatters import (
     EMPTY_VALUE,
@@ -119,9 +125,9 @@ def render_record_details(item: ExpirationItem, service: ExpirationService) -> s
     remaining = service.remaining_label(item)
     notes = escape(item.notes) if item.notes else EMPTY_VALUE
     reminder = {
-        ReminderMode.GLOBAL: "Global defaults",
-        ReminderMode.CUSTOM: "Custom reminders",
-        ReminderMode.NONE: "No reminders",
+        ReminderMode.GLOBAL: "Enabled (daily digest)",
+        ReminderMode.CUSTOM: "Enabled (daily digest)",
+        ReminderMode.NONE: "Disabled",
     }[item.reminder_mode]
     updated = item.updated_at.strftime("%d %b %Y %H:%M") if item.updated_at else EMPTY_VALUE
     lines = [
@@ -208,26 +214,102 @@ def render_search_results(items: Sequence[ExpirationItem], service: ExpirationSe
     return "\n".join(lines)
 
 
-def render_reminder_settings() -> str:
-    return "⚙️ <b>Reminder settings</b>\n\nChoose what to configure."
-
-
-def render_global_defaults(
-    offsets: tuple[int, ...], daily_after: bool, tz: str, time_s: str
+def render_reminder_settings(
+    *,
+    start_days: int,
+    time_s: str,
+    tz: str,
 ) -> str:
-    offset_text = ", ".join(
-        "on expiration day" if o == 0 else f"{o} days before" for o in sorted(offsets, reverse=True)
-    )
-    daily = "enabled" if daily_after else "disabled"
     return (
-        "🌍 <b>Global defaults</b>\n\n"
-        f"Offsets: {escape(offset_text)}\n"
-        f"Daily after expiration: {escape(daily)}\n"
-        f"Notification time: {escape(time_s)} {escape(tz)}"
+        "⚙️ <b>Reminder settings</b>\n\n"
+        f"Daily digest starts <b>{start_days}</b> calendar days before expiration "
+        f"and continues every day (including overdue) at "
+        f"<b>{escape(time_s)}</b> {escape(tz)}.\n\n"
+        "Choose what to configure."
     )
+
+
+def render_global_defaults(*, start_days: int, tz: str, time_s: str) -> str:
+    return (
+        "🌍 <b>Reminder schedule</b>\n\n"
+        f"Start: {start_days} days before expiration\n"
+        "Cadence: once every UTC calendar day until renewed, paused, or archived\n"
+        f"Notification time: {escape(time_s)} {escape(tz)}\n\n"
+        "Per-record milestone offsets are no longer used."
+    )
+
+
+def _digest_urgency_symbol(days_until: int) -> str:
+    if days_until < 0:
+        return "🚨"
+    if days_until == 0:
+        return "🔴"
+    if days_until == 1:
+        return "🔴"
+    if days_until <= 3:
+        return "🟠"
+    return "🟡"
+
+
+def render_reminder_digest_parts(
+    entries: Sequence[DigestEntry],
+    *,
+    limit: int = TELEGRAM_MESSAGE_LIMIT,
+) -> list[str]:
+    """Render one or more Telegram messages for a daily digest."""
+    header = "⚠️ <b>Expiration reminders</b>"
+    footer_template = "{count} item{plural} need attention."
+    lines: list[str] = []
+    for entry in entries:
+        symbol = _digest_urgency_symbol(entry.days_until)
+        status = digest_status_label(entry.days_until)
+        short_date = entry.item.expiration_date.strftime("%d %b")
+        lines.append(
+            f"{symbol} {entry.item.item_type.icon} "
+            f"{escape(entry.item.item_type.label)} — {escape(entry.item.display_name)}\n"
+            f"{escape(status)} · {escape(short_date)}"
+        )
+
+    parts: list[str] = []
+    current: list[str] = [header, ""]
+    count_so_far = 0
+
+    def flush(final: bool = False) -> None:
+        nonlocal current, count_so_far
+        if count_so_far == 0 and not final:
+            return
+        body = "\n\n".join(current).rstrip()
+        if final or not parts:
+            footer = footer_template.format(
+                count=len(entries),
+                plural="" if len(entries) == 1 else "s",
+            )
+            text = f"{body}\n\n{footer}"
+        else:
+            text = body
+        parts.append(text)
+        current = [header + " <i>(continued)</i>", ""]
+        count_so_far = 0
+
+    for line in lines:
+        candidate = current + ([""] if count_so_far else []) + [line]
+        # Reserve room for the final footer on the last/only part.
+        probe = "\n\n".join(candidate) + "\n\n" + footer_template.format(count=999, plural="s")
+        if len(probe) > limit - DIGEST_SPLIT_MARGIN and count_so_far > 0:
+            flush(final=False)
+            current = [header + " <i>(continued)</i>", "", line]
+            count_so_far = 1
+        else:
+            if count_so_far:
+                current.append("")
+            current.append(line)
+            count_so_far += 1
+    flush(final=True)
+    return parts
 
 
 def render_reminder_message(item: ExpirationItem, service: ExpirationService) -> str:
+    """Legacy single-item reminder text (kept for tests / compatibility)."""
     today = service.today()
     if item.expiration_date < today:
         return (

@@ -27,11 +27,14 @@ DEFAULT_HELPER_PREFIX = ("sudo", "-n")
 
 DEFAULT_DATABASE_PATH = Path("/var/lib/hermes-relay/hermes.db")
 PRODUCTION_DATABASE_PATH = DEFAULT_DATABASE_PATH
-DEFAULT_TIMEZONE = "Europe/Kyiv"
-DEFAULT_REMINDER_OFFSETS = (30, 14, 7, 3, 1, 0)
+DEFAULT_TIMEZONE = "UTC"
+DEFAULT_REMINDER_NOTIFICATION_TIME = "07:30"
+DEFAULT_REMINDER_START_DAYS_BEFORE = 7
+# Legacy default kept only for migrating old reminder_rules rows.
+DEFAULT_REMINDER_OFFSETS = (DEFAULT_REMINDER_START_DAYS_BEFORE,)
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
-# Scheduler may poll this often in development; business rules still use daily offsets.
+# Scheduler may poll this often in development; notification frequency stays daily.
 MIN_REMINDER_CHECK_INTERVAL_SECONDS = 30
 
 
@@ -278,7 +281,11 @@ class Settings(BaseModel):
     reminder_check_interval_seconds: int = Field(
         default=300, ge=MIN_REMINDER_CHECK_INTERVAL_SECONDS, le=3600
     )
-    reminder_notification_time: str = "09:00"
+    reminder_notification_time: str = DEFAULT_REMINDER_NOTIFICATION_TIME
+    reminder_start_days_before: int = Field(
+        default=DEFAULT_REMINDER_START_DAYS_BEFORE, ge=0, le=365
+    )
+    # Legacy fields retained for old reminder_rules rows / migrations.
     reminder_default_offsets: tuple[int, ...] = DEFAULT_REMINDER_OFFSETS
     reminder_daily_after_expiration: bool = True
     reminder_catchup_window_hours: int = Field(default=36, ge=1, le=168)
@@ -496,8 +503,17 @@ def load_settings(
             timezone=_env("HERMES_TIMEZONE", DEFAULT_TIMEZONE) or DEFAULT_TIMEZONE,
             expiring_soon_days=_env_int("EXPIRING_SOON_DAYS", 30),
             reminder_check_interval_seconds=_env_int("REMINDER_CHECK_INTERVAL_SECONDS", 300),
-            reminder_notification_time=_env("REMINDER_NOTIFICATION_TIME", "09:00") or "09:00",
-            reminder_default_offsets=parse_reminder_offsets(_env("REMINDER_DEFAULT_OFFSETS")),
+            reminder_notification_time=_env(
+                "REMINDER_NOTIFICATION_TIME", DEFAULT_REMINDER_NOTIFICATION_TIME
+            )
+            or DEFAULT_REMINDER_NOTIFICATION_TIME,
+            reminder_start_days_before=_env_int(
+                "REMINDER_START_DAYS_BEFORE", DEFAULT_REMINDER_START_DAYS_BEFORE
+            ),
+            reminder_default_offsets=parse_reminder_offsets(
+                _env("REMINDER_DEFAULT_OFFSETS"),
+                default=DEFAULT_REMINDER_OFFSETS,
+            ),
             reminder_daily_after_expiration=parse_bool(
                 _env("REMINDER_DAILY_AFTER_EXPIRATION"), default=True
             ),

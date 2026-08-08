@@ -261,12 +261,8 @@ async def test_renewal_base_and_calendar_math(services, monkeypatch) -> None:
     assert renewed.expiration_date == new_date
 
 
-async def test_reminder_offsets_and_modes(services) -> None:
+async def test_reminder_modes_disable(services) -> None:
     svc = services.expiration
-    offsets = svc.normalize_offsets([30, 14, 14, 7, 0])
-    assert offsets == (0, 7, 14, 30)
-    with pytest.raises(ExpirationServiceFault):
-        svc.normalize_offsets([-1])
     item = await svc.create_record(
         user_id=111,
         item_type=ItemType.DOMAIN,
@@ -278,15 +274,18 @@ async def test_reminder_offsets_and_modes(services) -> None:
         notes=None,
     )
     assert await svc.effective_rules(item) is None
+    assert services.reminders.reminders_enabled(item) is False
 
 
 async def test_scheduler_start_stop_and_dedup(services, monkeypatch) -> None:
-    sent: list[DueReminder] = []
+    from services.reminder_service import DueDigest
 
-    async def deliver(due: DueReminder) -> None:
-        claimed = await services.reminders.mark_sent(due)
+    sent: list[DueDigest] = []
+
+    async def deliver(digest: DueDigest) -> None:
+        claimed = await services.reminders.claim_digest(digest)
         if claimed:
-            sent.append(due)
+            sent.append(digest)
 
     scheduler = ReminderScheduler(
         reminder_service=services.reminders,
@@ -301,12 +300,7 @@ async def test_scheduler_start_stop_and_dedup(services, monkeypatch) -> None:
     today = date(2026, 8, 6)
     monkeypatch.setattr(services.expiration, "today", lambda: today)
     monkeypatch.setattr(services.reminders, "today", lambda: today)
-    monkeypatch.setattr(services.reminders, "_notification_time_reached", lambda _t: True)
-    monkeypatch.setattr(
-        services.reminders,
-        "_is_due_for_day",
-        lambda target, today_, _time: target <= today_,
-    )
+    monkeypatch.setattr(services.reminders, "_is_digest_window_open", lambda *_a, **_k: True)
 
     item = await services.expiration.create_record(
         user_id=111,
@@ -320,7 +314,6 @@ async def test_scheduler_start_stop_and_dedup(services, monkeypatch) -> None:
     )
     due = await services.reminders.collect_due()
     assert due
-    # two authorized recipients
     assert {d.recipient_user_id for d in due} == {111, 222}
     for entry in due:
         await deliver(entry)
@@ -329,12 +322,23 @@ async def test_scheduler_start_stop_and_dedup(services, monkeypatch) -> None:
         await deliver(entry)
     assert len(sent) == first_count
 
-    from bot.views.expirations import render_reminder_message
+    from bot.views.expirations import render_reminder_digest_parts, render_reminder_message
 
     text = render_reminder_message(item, services.expiration)
     assert "secret notes" not in text
     assert "Notes" not in text
     assert f"id={item.id}" not in text
+    digest_text = "\n".join(
+        render_reminder_digest_parts(
+            [
+                __import__("services.reminder_service", fromlist=["DigestEntry"]).DigestEntry(
+                    item=item, days_until=3
+                )
+            ]
+        )
+    )
+    assert "secret notes" not in digest_text
+    assert "Proxy A" in digest_text
 
 
 async def test_failed_delivery_not_marked_success(services) -> None:
@@ -349,10 +353,12 @@ async def test_failed_delivery_not_marked_success(services) -> None:
         reminder_mode=ReminderMode.GLOBAL,
         notes=None,
     )
+    from services.reminder_service import utc_date_key
+
     due = DueReminder(
         item=item,
-        kind=__import__("models.expiration", fromlist=["ReminderKind"]).ReminderKind.ON_DAY,
-        offset=0,
+        kind=__import__("models.expiration", fromlist=["ReminderKind"]).ReminderKind.DAILY,
+        offset=utc_date_key(today),
         recipient_user_id=111,
     )
     assert await services.reminders.mark_sent(due)
@@ -361,7 +367,7 @@ async def test_failed_delivery_not_marked_success(services) -> None:
         item_id=item.id,
         expiration_date=item.expiration_date,
         reminder_kind=due.kind,
-        reminder_offset=0,
+        reminder_offset=due.offset,
         recipient_user_id=111,
     )
 
@@ -443,12 +449,13 @@ async def test_renew_clears_old_reminder_state(services, monkeypatch) -> None:
         notes=None,
     )
     from models.expiration import ReminderKind
+    from services.reminder_service import utc_date_key
 
     await services.reminder_repo.mark_sent(
         item_id=item.id,
         expiration_date=item.expiration_date,
-        reminder_kind=ReminderKind.OFFSET,
-        reminder_offset=3,
+        reminder_kind=ReminderKind.DAILY,
+        reminder_offset=utc_date_key(today),
         recipient_user_id=111,
     )
     new_date = today + timedelta(days=33)
@@ -456,8 +463,8 @@ async def test_renew_clears_old_reminder_state(services, monkeypatch) -> None:
     assert not await services.reminder_repo.was_sent(
         item_id=item.id,
         expiration_date=today + timedelta(days=3),
-        reminder_kind=ReminderKind.OFFSET,
-        reminder_offset=3,
+        reminder_kind=ReminderKind.DAILY,
+        reminder_offset=utc_date_key(today),
         recipient_user_id=111,
     )
 

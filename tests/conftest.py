@@ -46,8 +46,9 @@ def make_settings(**overrides: object) -> Settings:
         "rate_limit_max_calls": 3,
         "rate_limit_window_seconds": 60.0,
         "database_path": db_path,
-        "timezone": "Europe/Kyiv",
-        "reminder_notification_time": "00:00",
+        "timezone": "UTC",
+        "reminder_notification_time": "07:30",
+        "reminder_start_days_before": 7,
         "reminder_check_interval_seconds": 60,
         "reminder_catchup_window_hours": 36,
     }

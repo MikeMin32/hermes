@@ -260,6 +260,18 @@ class ReminderRepository:
         )
         return [dict(row) for row in rows]
 
+    async def active_snoozes_after(self, today: date) -> list[dict[str, Any]]:
+        """Unconsumed snoozes that still suppress digests (remind_on after today)."""
+        rows = await self._db.fetchall(
+            """
+            SELECT * FROM reminder_snoozes
+            WHERE consumed_at IS NULL AND remind_on > ?
+            ORDER BY id ASC
+            """,
+            (format_date_iso(today),),
+        )
+        return [dict(row) for row in rows]
+
     async def consume_snooze(self, snooze_id: int) -> None:
         await self._db.execute(
             """
@@ -268,6 +280,26 @@ class ReminderRepository:
             WHERE id = ? AND consumed_at IS NULL
             """,
             (snooze_id,),
+        )
+        await self._db.commit()
+
+    async def consume_due_snoozes_for(
+        self,
+        *,
+        item_id: int,
+        recipient_user_id: int,
+        on_or_before: date,
+    ) -> None:
+        await self._db.execute(
+            """
+            UPDATE reminder_snoozes
+            SET consumed_at = datetime('now')
+            WHERE item_id = ?
+              AND recipient_user_id = ?
+              AND consumed_at IS NULL
+              AND remind_on <= ?
+            """,
+            (item_id, recipient_user_id, format_date_iso(on_or_before)),
         )
         await self._db.commit()
 

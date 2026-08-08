@@ -145,7 +145,9 @@ def test_env_example_mandatory_allowlist() -> None:
     assert "HERMES_VM_FEATURE_ENABLED=true" in text
     assert "RATE_LIMIT_MAX_CALLS=3" in text
     assert "HERMES_DATABASE_PATH=/var/lib/hermes-relay/hermes.db" in text
-    assert "HERMES_TIMEZONE=Europe/Kyiv" in text
+    assert "HERMES_TIMEZONE=UTC" in text
+    assert "REMINDER_NOTIFICATION_TIME=07:30" in text
+    assert "REMINDER_START_DAYS_BEFORE=7" in text
     assert "PROXY_MANAGER" not in text
     assert "GOST_" not in text
     assert "RDP_" not in text

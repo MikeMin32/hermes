@@ -1,10 +1,10 @@
-"""Reminder evaluation, delivery marking, and snooze handling."""
+"""UTC daily digest reminder evaluation, delivery marking, and snooze handling."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from config.settings import Settings
 from models.expiration import ExpirationItem, ItemStatus, ReminderKind, ReminderMode
@@ -15,7 +15,54 @@ from utils.dates import add_days, combine_local_time, days_until, today_in_timez
 
 logger = logging.getLogger(__name__)
 
+TELEGRAM_MESSAGE_LIMIT = 4096
+DIGEST_SPLIT_MARGIN = 64
 
+
+def utc_date_key(day: date) -> int:
+    """Stable integer key for a UTC calendar day (YYYYMMDD)."""
+    return day.year * 10_000 + day.month * 100 + day.day
+
+
+def sort_digest_entries(entries: list[DigestEntry]) -> list[DigestEntry]:
+    """Sort by urgency: most overdue first, then today, then nearest future."""
+
+    def key(entry: DigestEntry) -> tuple[int, int, str]:
+        delta = entry.days_until
+        if delta < 0:
+            return (0, delta, entry.item.display_name.lower())
+        if delta == 0:
+            return (1, 0, entry.item.display_name.lower())
+        return (2, delta, entry.item.display_name.lower())
+
+    return sorted(entries, key=key)
+
+
+def digest_status_label(days_until_value: int) -> str:
+    if days_until_value < 0:
+        overdue = abs(days_until_value)
+        return "Expired 1 day ago" if overdue == 1 else f"Expired {overdue} days ago"
+    if days_until_value == 0:
+        return "Expires today"
+    if days_until_value == 1:
+        return "Expires tomorrow"
+    return f"{days_until_value} days left"
+
+
+@dataclass(slots=True, frozen=True)
+class DigestEntry:
+    item: ExpirationItem
+    days_until: int
+
+
+@dataclass(slots=True, frozen=True)
+class DueDigest:
+    recipient_user_id: int
+    digest_date: date
+    entries: tuple[DigestEntry, ...]
+
+
+# Backward-compatible alias used by older tests/helpers during transition.
 @dataclass(slots=True, frozen=True)
 class DueReminder:
     item: ExpirationItem
@@ -40,148 +87,149 @@ class ReminderService:
         self._retry_backoff: dict[str, datetime] = {}
 
     def today(self) -> date:
+        """UTC calendar date used by the reminder subsystem."""
         return today_in_timezone(self._settings.timezone)
 
-    async def collect_due(self) -> list[DueReminder]:
+    def reminders_enabled(self, item: ExpirationItem) -> bool:
+        return item.reminder_mode != ReminderMode.NONE
+
+    def is_in_reminder_window(self, item: ExpirationItem, today: date | None = None) -> bool:
+        day = today or self.today()
+        return days_until(item.expiration_date, day) <= self._settings.reminder_start_days_before
+
+    async def collect_due_digests(self) -> list[DueDigest]:
+        """Build at most one digest per recipient for the current UTC day."""
         await self._expiration.ensure_global_rules()
         today = self.today()
         notification_time = await self.get_notification_time()
-        due: list[DueReminder] = []
-        recipients = sorted(self._settings.allowed_user_ids)
+        if not self._is_digest_window_open(today, notification_time):
+            return []
 
-        items = await self._items.list_active_for_reminders()
-        for item in items:
+        recipients = sorted(self._settings.allowed_user_ids)
+        date_key = utc_date_key(today)
+        snoozed_by_user = await self._active_snoozes_by_user(today)
+
+        eligible: list[DigestEntry] = []
+        for item in await self._items.list_active_for_reminders():
             if item.status != ItemStatus.ACTIVE:
                 continue
-            if item.reminder_mode == ReminderMode.NONE:
+            if not self.reminders_enabled(item):
                 continue
-            rules = await self._expiration.effective_rules(item)
-            if rules is None:
+            if not self.is_in_reminder_window(item, today):
                 continue
-            for offset in rules.offsets:
-                target = add_days(item.expiration_date, -offset)
-                if not self._is_due_for_day(target, today, notification_time):
+            eligible.append(
+                DigestEntry(item=item, days_until=days_until(item.expiration_date, today))
+            )
+
+        digests: list[DueDigest] = []
+        for user_id in recipients:
+            if self._is_backed_off(user_id, date_key):
+                continue
+            suppressed = snoozed_by_user.get(user_id, set())
+            entries: list[DigestEntry] = []
+            for entry in eligible:
+                if entry.item.id in suppressed:
                     continue
-                kind = ReminderKind.ON_DAY if offset == 0 else ReminderKind.OFFSET
-                for user_id in recipients:
-                    if await self._reminders.was_sent(
-                        item_id=item.id,
-                        expiration_date=item.expiration_date,
-                        reminder_kind=kind,
-                        reminder_offset=offset,
-                        recipient_user_id=user_id,
-                    ):
-                        continue
-                    if self._is_backed_off(item.id, user_id, kind, offset):
-                        continue
-                    due.append(
-                        DueReminder(
-                            item=item,
-                            kind=kind,
-                            offset=offset,
-                            recipient_user_id=user_id,
-                        )
-                    )
-
-            if rules.daily_after_expiration and item.expiration_date < today:
-                overdue_days = days_until(item.expiration_date, today) * -1
-                # One daily reminder per calendar day after expiration.
-                if overdue_days >= 1 and self._is_due_for_day(today, today, notification_time):
-                    for user_id in recipients:
-                        if await self._reminders.was_sent(
-                            item_id=item.id,
-                            expiration_date=item.expiration_date,
-                            reminder_kind=ReminderKind.DAILY_AFTER,
-                            reminder_offset=overdue_days,
-                            recipient_user_id=user_id,
-                        ):
-                            continue
-                        if self._is_backed_off(
-                            item.id, user_id, ReminderKind.DAILY_AFTER, overdue_days
-                        ):
-                            continue
-                        due.append(
-                            DueReminder(
-                                item=item,
-                                kind=ReminderKind.DAILY_AFTER,
-                                offset=overdue_days,
-                                recipient_user_id=user_id,
-                            )
-                        )
-
-        for snooze in await self._reminders.due_snoozes(today):
-            item = await self._items.get_by_id(int(snooze["item_id"]))
-            if item is None or item.status != ItemStatus.ACTIVE:
-                await self._reminders.consume_snooze(int(snooze["id"]))
-                continue
-            user_id = int(snooze["recipient_user_id"])
-            if await self._reminders.was_sent(
-                item_id=item.id,
-                expiration_date=item.expiration_date,
-                reminder_kind=ReminderKind.SNOOZE,
-                reminder_offset=0,
-                recipient_user_id=user_id,
-            ):
-                await self._reminders.consume_snooze(int(snooze["id"]))
-                continue
-            due.append(
-                DueReminder(
-                    item=item,
-                    kind=ReminderKind.SNOOZE,
-                    offset=0,
+                if await self._reminders.was_sent(
+                    item_id=entry.item.id,
+                    expiration_date=entry.item.expiration_date,
+                    reminder_kind=ReminderKind.DAILY,
+                    reminder_offset=date_key,
                     recipient_user_id=user_id,
-                    snooze_id=int(snooze["id"]),
+                ):
+                    continue
+                entries.append(entry)
+            if not entries:
+                continue
+            digests.append(
+                DueDigest(
+                    recipient_user_id=user_id,
+                    digest_date=today,
+                    entries=tuple(sort_digest_entries(entries)),
                 )
             )
-        return due
+        return digests
 
-    def _is_due_for_day(self, target_day: date, today: date, notification_time: str) -> bool:
-        """Return True when the reminder day is today or within the catch-up window."""
-        if target_day == today:
-            return self._notification_time_reached(notification_time)
-        if target_day > today:
+    async def collect_due(self) -> list[DueDigest]:
+        """Alias used by the scheduler."""
+        return await self.collect_due_digests()
+
+    def _is_digest_window_open(self, today: date, notification_time: str) -> bool:
+        """True after today's notification time within the catch-up window.
+
+        Never opens a window for previous UTC days — at most today's digest.
+        """
+        target_dt = combine_local_time(today, notification_time, self._settings.timezone)
+        now = datetime.now(tz=timezone.utc).astimezone(target_dt.tzinfo)
+        if now < target_dt:
             return False
-        # Missed reminder catch-up.
         window = timedelta(hours=self._settings.reminder_catchup_window_hours)
-        target_dt = combine_local_time(
-            target_day,
-            notification_time,
-            self._settings.timezone,
-        )
-        now = datetime.now(tz=target_dt.tzinfo)
         return now - target_dt <= window
 
-    def _notification_time_reached(self, notification_time: str) -> bool:
-        now = datetime.now(
-            tz=combine_local_time(
-                self.today(),
-                notification_time,
-                self._settings.timezone,
-            ).tzinfo
-        )
-        hour_s, minute_s = notification_time.split(":", 1)
-        threshold = now.replace(hour=int(hour_s), minute=int(minute_s), second=0, microsecond=0)
-        return now >= threshold
+    async def _active_snoozes_by_user(self, today: date) -> dict[int, set[int]]:
+        """Map recipient → item IDs suppressed until a future remind_on date."""
+        rows = await self._reminders.active_snoozes_after(today)
+        mapping: dict[int, set[int]] = {}
+        for row in rows:
+            user_id = int(row["recipient_user_id"])
+            item_id = int(row["item_id"])
+            mapping.setdefault(user_id, set()).add(item_id)
+        return mapping
 
-    def _backoff_key(self, item_id: int, user_id: int, kind: ReminderKind, offset: int) -> str:
-        return f"{item_id}:{user_id}:{kind.value}:{offset}"
+    def _backoff_key(self, user_id: int, date_key: int) -> str:
+        return f"digest:{user_id}:{date_key}"
 
-    def _is_backed_off(self, item_id: int, user_id: int, kind: ReminderKind, offset: int) -> bool:
-        key = self._backoff_key(item_id, user_id, kind, offset)
-        until = self._retry_backoff.get(key)
+    def _is_backed_off(self, user_id: int, date_key: int) -> bool:
+        until = self._retry_backoff.get(self._backoff_key(user_id, date_key))
         if until is None:
             return False
-        return datetime.utcnow() < until
+        return datetime.now(tz=timezone.utc).replace(tzinfo=None) < until
 
-    def record_failure(self, item_id: int, user_id: int, kind: ReminderKind, offset: int) -> None:
-        key = self._backoff_key(item_id, user_id, kind, offset)
-        # Bounded retry: wait 30 minutes before retrying the same delivery.
-        self._retry_backoff[key] = datetime.utcnow() + timedelta(minutes=30)
+    def record_digest_failure(self, user_id: int, digest_date: date) -> None:
+        key = self._backoff_key(user_id, utc_date_key(digest_date))
+        self._retry_backoff[key] = datetime.now(tz=timezone.utc).replace(tzinfo=None) + timedelta(
+            minutes=30
+        )
 
-    def clear_failure(self, item_id: int, user_id: int, kind: ReminderKind, offset: int) -> None:
-        self._retry_backoff.pop(self._backoff_key(item_id, user_id, kind, offset), None)
+    def clear_digest_failure(self, user_id: int, digest_date: date) -> None:
+        self._retry_backoff.pop(self._backoff_key(user_id, utc_date_key(digest_date)), None)
+
+    async def claim_digest(self, digest: DueDigest) -> list[DigestEntry]:
+        """Mark all digest entries as sent; return those successfully claimed."""
+        date_key = utc_date_key(digest.digest_date)
+        claimed: list[DigestEntry] = []
+        for entry in digest.entries:
+            inserted = await self._reminders.mark_sent(
+                item_id=entry.item.id,
+                expiration_date=entry.item.expiration_date,
+                reminder_kind=ReminderKind.DAILY,
+                reminder_offset=date_key,
+                recipient_user_id=digest.recipient_user_id,
+            )
+            if inserted:
+                claimed.append(entry)
+        # Consume snoozes that were due today for claimed items.
+        for entry in claimed:
+            await self._reminders.consume_due_snoozes_for(
+                item_id=entry.item.id,
+                recipient_user_id=digest.recipient_user_id,
+                on_or_before=digest.digest_date,
+            )
+        return claimed
+
+    async def release_digest(self, digest: DueDigest, entries: list[DigestEntry]) -> None:
+        date_key = utc_date_key(digest.digest_date)
+        for entry in entries:
+            await self._reminders.unmark_sent(
+                item_id=entry.item.id,
+                expiration_date=entry.item.expiration_date,
+                reminder_kind=ReminderKind.DAILY,
+                reminder_offset=date_key,
+                recipient_user_id=digest.recipient_user_id,
+            )
 
     async def mark_sent(self, due: DueReminder) -> bool:
+        """Legacy single-entry claim (tests / compatibility)."""
         inserted = await self._reminders.mark_sent(
             item_id=due.item.id,
             expiration_date=due.item.expiration_date,
@@ -219,7 +267,7 @@ class ReminderService:
             record_type=item.item_type.value if item else None,
             result_category="success" if created else "duplicate",
         )
-        return True  # idempotent success for UX
+        return True
 
     async def get_notification_time(self) -> str:
         stored = await self._reminders.get_setting("notification_time")

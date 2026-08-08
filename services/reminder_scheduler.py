@@ -12,11 +12,11 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 
 from config.settings import MIN_REMINDER_CHECK_INTERVAL_SECONDS
-from services.reminder_service import DueReminder, ReminderService
+from services.reminder_service import DueDigest, ReminderService
 
 logger = logging.getLogger(__name__)
 
-DeliverFn = Callable[[DueReminder], Awaitable[None]]
+DeliverFn = Callable[[DueDigest], Awaitable[None]]
 
 
 class ReminderScheduler:
@@ -69,13 +69,13 @@ class ReminderScheduler:
             raise
 
     async def tick(self) -> None:
-        due = await self._reminders.collect_due()
-        for entry in due:
+        digests = await self._reminders.collect_due_digests()
+        for digest in digests:
             try:
-                await self._deliver(entry)
+                await self._deliver(digest)
             except Exception:
                 logger.error(
-                    "Reminder delivery callback failed for item_id=%s user_id=%s",
-                    entry.item.id,
-                    entry.recipient_user_id,
+                    "Reminder digest delivery failed for user_id=%s date=%s",
+                    digest.recipient_user_id,
+                    digest.digest_date.isoformat(),
                 )

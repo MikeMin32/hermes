@@ -500,8 +500,8 @@ class ExpirationService:
         if existing is not None:
             return existing
         return await self._reminders.upsert_global_rules(
-            offsets=self._settings.reminder_default_offsets,
-            daily_after_expiration=self._settings.reminder_daily_after_expiration,
+            offsets=(self._settings.reminder_start_days_before,),
+            daily_after_expiration=True,
         )
 
     async def update_global_rules(

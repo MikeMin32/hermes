@@ -284,15 +284,11 @@ def renewal_pick_keyboard() -> InlineKeyboardMarkup:
 def reminder_pick_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
-        text="Use global defaults",
+        text="Reminders enabled",
         callback_data=ExpReminderPickCallback(choice=ExpReminderChoice.GLOBAL),
     )
     builder.button(
-        text="Custom reminders",
-        callback_data=ExpReminderPickCallback(choice=ExpReminderChoice.CUSTOM),
-    )
-    builder.button(
-        text="No reminders",
+        text="Reminders disabled",
         callback_data=ExpReminderPickCallback(choice=ExpReminderChoice.NONE),
     )
     builder.button(text="❌ Cancel", callback_data=ExpCancelCallback(target="menu"))
@@ -340,10 +336,7 @@ def search_results_keyboard(
 
 def settings_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="🌍 Global defaults", callback_data=ExpSettingsCallback(section="global"))
-    builder.button(
-        text="🧾 Per-record overrides", callback_data=ExpSettingsCallback(section="overrides")
-    )
+    builder.button(text="🌍 Reminder schedule", callback_data=ExpSettingsCallback(section="global"))
     builder.button(text="🕐 Notification time", callback_data=ExpSettingsCallback(section="time"))
     builder.button(
         text="📆 Expiring-soon window", callback_data=ExpSettingsCallback(section="window")
@@ -354,6 +347,7 @@ def settings_keyboard() -> InlineKeyboardMarkup:
 
 
 def reminder_message_keyboard(item_id: int) -> InlineKeyboardMarkup:
+    """Per-record actions (used from record details / legacy single reminders)."""
     builder = InlineKeyboardBuilder()
     builder.button(
         text="✅ Renew",
@@ -366,6 +360,20 @@ def reminder_message_keyboard(item_id: int) -> InlineKeyboardMarkup:
     builder.button(
         text="⏰ Remind tomorrow",
         callback_data=ExpItemCallback(item_id=item_id, action=ExpItemAction.SNOOZE),
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def digest_message_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="⚠️ Expiring soon",
+        callback_data=ExpMenuCallback(menu=ExpMenu.SOON),
+    )
+    builder.button(
+        text="↩️ Expirations",
+        callback_data=NavigationCallback(section=Section.EXPIRATIONS),
     )
     builder.adjust(1)
     return builder.as_markup()

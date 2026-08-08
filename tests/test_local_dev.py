@@ -357,7 +357,9 @@ async def test_seed_idempotent_and_covers_scenarios(monkeypatch: pytest.MonkeyPa
     assert "archived-test.invalid" in names
     assert "Test Reminder Today" in names
     assert "Test Reminder Tomorrow" in names
-    assert "Test Reminder In Three Days" in names
+    assert "Test Reminder In Seven Days" in names
+    assert "Test Reminder In Six Days" in names
+    assert "Test Reminder Outside Window" in names
     assert "Test Reminder Overdue" in names
 
     today = date.today()
@@ -369,8 +371,10 @@ async def test_seed_idempotent_and_covers_scenarios(monkeypatch: pytest.MonkeyPa
     assert str(by_name["Test Device Paused"]["status"]) == "paused"
     assert str(by_name["archived-test.invalid"]["status"]) == "archived"
     assert str(by_name["Test Subscription Quiet"]["reminder_mode"]) == "none"
-    assert str(by_name["Test Subscription Alpha"]["reminder_mode"]) == "custom"
+    assert str(by_name["Test Subscription Alpha"]["reminder_mode"]) == "global"
     assert str(by_name["Test Proxy A"]["reminder_mode"]) == "global"
+    assert "Test Reminder Outside Window" in names
+    assert "Test Reminder In Seven Days" in names
 
     await services.database.close()
     for suffix in ("", "-wal", "-shm"):
