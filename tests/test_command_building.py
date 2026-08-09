@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from services.proxmox import build_vm_list_command
+from services.server_status import build_storage_status_command
 from services.vm_control import (
     VmControlError,
     VmControlResultCategory,
@@ -26,6 +27,16 @@ def test_vm_list_command_uses_list_helper() -> None:
     settings = make_settings(helper_command_prefix=("sudo", "-n"))
     cmd = build_vm_list_command(settings)
     assert cmd == ["sudo", "-n", "/usr/local/sbin/hermes-vm-list"]
+    assert "qm" not in cmd
+
+
+def test_storage_status_command_uses_storage_helper() -> None:
+    settings = make_settings(helper_command_prefix=("sudo", "-n"))
+    cmd = build_storage_status_command(settings)
+    assert cmd == ["sudo", "-n", "/usr/local/sbin/hermes-storage-status"]
+    assert "lvs" not in cmd
+    assert "pvs" not in cmd
+    assert "vgs" not in cmd
     assert "qm" not in cmd
 
 

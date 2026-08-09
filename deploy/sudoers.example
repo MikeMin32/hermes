@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Hermes Relay - least-privilege sudo rules for the two helpers only
+# Hermes Relay - least-privilege sudo rules for the helpers only
 #
 # Install with:
 #   sudo cp deploy/sudoers.example /etc/sudoers.d/hermes-relay
@@ -9,6 +9,7 @@
 # Then confirm the effective privileges:
 #   sudo -l -U hermes
 #   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-storage-status
 #   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-control start 101
 #
 # The bot process must remain the unprivileged `hermes` user and must never
@@ -18,7 +19,8 @@
 # Reset the environment, forbid SETENV, and force a secure PATH.
 Defaults:hermes env_reset,!setenv,secure_path="/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-# hermes-vm-list: absolute path, zero arguments only ("" = no args in sudoers).
+# hermes-vm-list / hermes-storage-status: absolute path, zero arguments only
+# ("" = no args in sudoers).
 # hermes-vm-control: absolute path only — no argv wildcards.
 #
 # Dynamic numeric VMIDs cannot be constrained safely in sudoers without fragile
@@ -26,8 +28,9 @@ Defaults:hermes env_reset,!setenv,secure_path="/usr/local/sbin:/usr/sbin:/usr/bi
 # shape for control (operation + VMID) is therefore enforced inside the
 # root-owned helper, which also re-checks /etc/hermes-relay/allowed-vms.
 Cmnd_Alias HERMES_VM_LIST = /usr/local/sbin/hermes-vm-list ""
+Cmnd_Alias HERMES_STORAGE_STATUS = /usr/local/sbin/hermes-storage-status ""
 Cmnd_Alias HERMES_VM_CONTROL = /usr/local/sbin/hermes-vm-control
-Cmnd_Alias HERMES_HELPERS = HERMES_VM_LIST, HERMES_VM_CONTROL
+Cmnd_Alias HERMES_HELPERS = HERMES_VM_LIST, HERMES_STORAGE_STATUS, HERMES_VM_CONTROL
 
 hermes ALL=(root) NOPASSWD: HERMES_HELPERS
 
@@ -35,12 +38,14 @@ hermes ALL=(root) NOPASSWD: HERMES_HELPERS
 #   sudo visudo -c -f /etc/sudoers.d/hermes-relay
 #   sudo -l -U hermes
 #   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list
-#   # Must FAIL at sudo (or helper) — extra args not permitted for list:
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-storage-status
+#   # Must FAIL at sudo (or helper) — extra args not permitted for list/status:
 #   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-list evil ; echo exit:$?
+#   sudo -u hermes sudo -n /usr/local/sbin/hermes-storage-status evil ; echo exit:$?
 #   sudo -u hermes sudo -n /usr/local/sbin/hermes-vm-control start 101
 #
-# Expected: `sudo -l -U hermes` shows only the two helper paths above
-# (list with no arguments). Control argv is validated by the helper.
+# Expected: `sudo -l -U hermes` shows only the helper paths above
+# (list/status with no arguments). Control argv is validated by the helper.
 
 
 # ===========================================================================
@@ -49,6 +54,7 @@ hermes ALL=(root) NOPASSWD: HERMES_HELPERS
 #
 #   * /usr/sbin/qm *
 #   * /usr/sbin/qm (any form)
+#   * /usr/sbin/lvs /usr/sbin/pvs /usr/sbin/vgs (any form)
 #   * /usr/bin/python* /usr/bin/python3 *
 #   * /bin/sh /bin/bash /usr/bin/sudoedit
 #   * ALL

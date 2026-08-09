@@ -60,7 +60,7 @@ AmbientCapabilities=
 
 # Application code under /opt/hermes and the SQLite state directory.
 ReadWritePaths=/var/lib/hermes-relay /etc/pve /var/lib/pve-cluster /var/log/pve/tasks
-ReadOnlyPaths=/usr/local/sbin/hermes-vm-control /usr/local/sbin/hermes-vm-list /etc/hermes-relay
+ReadOnlyPaths=/usr/local/sbin/hermes-vm-control /usr/local/sbin/hermes-vm-list /usr/local/sbin/hermes-storage-status /etc/hermes-relay
 
 [Install]
 WantedBy=multi-user.target

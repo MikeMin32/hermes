@@ -65,8 +65,9 @@ later through migrations.
    startup. There is no “allow all VMs” mode.
 4. **A separate root-owned allowlist** at `/etc/hermes-relay/allowed-vms` is
    enforced by both helpers. The helpers never trust the bot.
-5. **The bot never invokes `/usr/sbin/qm`**. It only runs:
+5. **The bot never invokes `/usr/sbin/qm`, `lvs`, `pvs`, or `vgs`**. It only runs:
    - `sudo -n /usr/local/sbin/hermes-vm-list`
+   - `sudo -n /usr/local/sbin/hermes-storage-status`
    - `sudo -n /usr/local/sbin/hermes-vm-control …`
 6. **Helpers are self-contained**, use absolute paths, sanitize their
    environment, and do not import project code from `/opt/hermes`.
@@ -74,7 +75,7 @@ later through migrations.
 8. **Rate limits** (per authorized user):
    - **3 privileged VM actions / 60 seconds** (pending-action creation)
    - **10 VM list/details reads / 60 seconds** (helper-backed reads)
-   - **10 Server Status reads / 60 seconds** (local `/proc` + root disk)
+   - **10 Server Status reads / 60 seconds** (local `/proc` + storage helper)
    Concurrent list/status callbacks coalesce to one in-flight collection.
 9. **Graceful only**: `qm start|shutdown|reboot`. No force stop/reset/destroy
    fallback on timeout or failure. Listing is **JSON-only** via
@@ -97,6 +98,7 @@ later through migrations.
 bot/                        Telegram UI (no subprocesses, no raw SQL)
 services/
   proxmox.py                calls hermes-vm-list only
+  server_status.py          /proc + disk_usage + hermes-storage-status
   vm_control.py             calls hermes-vm-control only
   pending_actions.py        opaque VM confirmations
   expiration_pending.py     opaque registry confirmations (separate store)
@@ -108,6 +110,7 @@ database/                   async SQLite + migrations
 repositories/               parameterized SQL
 deploy/
   hermes-vm-list            root-owned read-only helper
+  hermes-storage-status     root-owned LVM thin-pool / PV status helper
   hermes-vm-control         root-owned state-change helper
   backup-hermes-db          safe SQLite backup script
   hermes-db-backup.service  systemd oneshot backup
@@ -271,6 +274,10 @@ sudo install -o root -g root -m 0755 \
   deploy/hermes-vm-list \
   /usr/local/sbin/hermes-vm-list
 
+sudo install -o root -g root -m 0755 \
+  deploy/hermes-storage-status \
+  /usr/local/sbin/hermes-storage-status
+
 # Keep bot env and root allowlist in sync (also enforced at production startup):
 sudo deploy/verify-allowlists /opt/hermes/.env /etc/hermes-relay/allowed-vms
 ```
@@ -326,15 +333,17 @@ sudo -l -U hermes
 Granted to `hermes` only:
 
 ```text
-/usr/local/sbin/hermes-vm-list ""          # zero arguments
-/usr/local/sbin/hermes-vm-control         # argv validated inside the helper
+/usr/local/sbin/hermes-vm-list ""              # zero arguments
+/usr/local/sbin/hermes-storage-status ""       # zero arguments
+/usr/local/sbin/hermes-vm-control              # argv validated inside the helper
 ```
 
 Control helper argument wildcards are **not** used in sudoers: matching dynamic
 VMIDs safely is fragile across sudo versions. The root-owned helper remains the
 strict boundary for `start|shutdown|reboot <vmid>` plus the root allowlist.
 
-Not granted: `qm *`, shells, `python *`, `ALL`, `SETENV`, `sudoedit`, backups as root.
+Not granted: `qm *`, `lvs`/`pvs`/`vgs`, shells, `python *`, `ALL`, `SETENV`,
+`sudoedit`, backups as root.
 
 ---
 

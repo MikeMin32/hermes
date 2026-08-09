@@ -23,6 +23,7 @@ MAX_VMID = 999_999_999
 # Production helper paths only — not overridable to arbitrary executables.
 VM_CONTROL_HELPER_PATH = "/usr/local/sbin/hermes-vm-control"
 VM_LIST_HELPER_PATH = "/usr/local/sbin/hermes-vm-list"
+STORAGE_STATUS_HELPER_PATH = "/usr/local/sbin/hermes-storage-status"
 DEFAULT_HELPER_PREFIX = ("sudo", "-n")
 
 DEFAULT_DATABASE_PATH = Path("/var/lib/hermes-relay/hermes.db")
@@ -266,6 +267,7 @@ class Settings(BaseModel):
 
     vm_control_helper: str = VM_CONTROL_HELPER_PATH
     vm_list_helper: str = VM_LIST_HELPER_PATH
+    storage_status_helper: str = STORAGE_STATUS_HELPER_PATH
     helper_command_prefix: tuple[str, ...] = DEFAULT_HELPER_PREFIX
 
     command_timeout_seconds: float = Field(default=120.0, gt=0)
@@ -365,6 +367,14 @@ class Settings(BaseModel):
         path = value.strip()
         if path != VM_LIST_HELPER_PATH:
             raise ValueError(f"VM_LIST_HELPER must be exactly {VM_LIST_HELPER_PATH}")
+        return path
+
+    @field_validator("storage_status_helper")
+    @classmethod
+    def _validate_storage_helper(cls, value: str) -> str:
+        path = value.strip()
+        if path != STORAGE_STATUS_HELPER_PATH:
+            raise ValueError(f"STORAGE_STATUS_HELPER must be exactly {STORAGE_STATUS_HELPER_PATH}")
         return path
 
     @field_validator("helper_command_prefix")
@@ -506,6 +516,7 @@ def load_settings(
             vm_allowlist=vm_allowlist,
             vm_control_helper=VM_CONTROL_HELPER_PATH,
             vm_list_helper=VM_LIST_HELPER_PATH,
+            storage_status_helper=STORAGE_STATUS_HELPER_PATH,
             helper_command_prefix=prefix,
             command_timeout_seconds=_env_float("COMMAND_TIMEOUT_SECONDS", 120.0),
             proxmox_action_timeout_seconds=_env_float("PROXMOX_ACTION_TIMEOUT_SECONDS", 120.0),

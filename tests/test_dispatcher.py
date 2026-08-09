@@ -150,9 +150,9 @@ async def test_authorized_server_status_callback(dispatcher, bot, captured, monk
             ram_total_bytes=62 * 1024**3,
             ram_used_bytes=31 * 1024**3,
             ram_available_bytes=31 * 1024**3,
-            disk_total_bytes=900 * 1024**3,
-            disk_used_bytes=374 * 1024**3,
-            disk_free_bytes=526 * 1024**3,
+            system_storage_total_bytes=900 * 1024**3,
+            system_storage_used_bytes=374 * 1024**3,
+            system_storage_free_bytes=526 * 1024**3,
             uptime_seconds=3600,
         )
 

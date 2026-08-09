@@ -1,0 +1,312 @@
+#!/usr/bin/python3
+# Self-contained root-owned helper. Does NOT import Hermes project modules.
+"""Hermes Relay read-only storage status helper.
+
+Install as ``/usr/local/sbin/hermes-storage-status`` (root:root, mode 0755)::
+
+    sudo install -o root -g root -m 0755 \\
+      deploy/hermes-storage-status \\
+      /usr/local/sbin/hermes-storage-status
+
+Usage (exactly, no arguments)::
+
+    hermes-storage-status
+
+Queries fixed Proxmox LVM targets with machine-readable JSON only::
+
+    /usr/sbin/lvs … pve/data
+    /usr/sbin/pvs … -o pv_size,vg_name   # no positional device/VG args
+
+and prints a minimal JSON object with thin-pool VM storage usage and the
+aggregate PV size for VG ``pve`` (physical storage total). PV rows are
+filtered in-process by ``vg_name == "pve"``; device paths are never echoed.
+
+Stdout never includes device paths, serials, VM names, snapshot names, or
+individual LV names.
+
+Exit codes:
+    0  success (stdout is one JSON object)
+    2  invalid_request (arguments were supplied)
+    4  command_failed / unexpected LVM shape
+    5  timeout
+    6  configuration_error (missing binaries)
+    7  unexpected_error
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+LVS_BINARY = "/usr/sbin/lvs"
+PVS_BINARY = "/usr/sbin/pvs"
+# Fixed Proxmox local-lvm thin pool — never accepted from argv/env.
+LV_TARGET = "pve/data"
+VG_TARGET = "pve"
+LOG_TAG = "hermes-storage-status"
+SAFE_CWD = "/"
+SAFE_ENV = {
+    "PATH": "/usr/sbin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+}
+LVM_TIMEOUT_SECONDS = 30
+MAX_STDOUT_CHARS = 64_000
+
+
+def _scrub_environment() -> None:
+    dangerous_prefixes = ("PYTHON", "PERL", "RUBY", "NODE_", "JAVA_")
+    dangerous_exact = {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "LD_DEBUG",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "IFS",
+        "CDPATH",
+        "ENV",
+        "BASH_ENV",
+        "SHELLOPTS",
+        "PS4",
+        "PROMPT_COMMAND",
+        "GLOBIGNORE",
+    }
+    for key in list(os.environ):
+        if key in dangerous_exact or key.startswith(dangerous_prefixes):
+            os.environ.pop(key, None)
+
+
+def _log(category: str, detail: str = "") -> None:
+    if detail:
+        sys.stderr.write(f"{LOG_TAG}: {category} {detail}\n")
+    else:
+        sys.stderr.write(f"{LOG_TAG}: {category}\n")
+
+
+def _run_lvm(cmd: list[str]) -> tuple[int, str | None]:
+    """Run a fixed LVM argv list. Returns (exit_code, stdout) or (code, None)."""
+    try:
+        completed = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=LVM_TIMEOUT_SECONDS,
+            cwd=SAFE_CWD,
+            env=dict(SAFE_ENV),
+        )
+    except subprocess.TimeoutExpired:
+        return 5, None
+    except OSError:
+        return 7, None
+
+    if completed.returncode != 0:
+        return 4, None
+
+    stdout = completed.stdout or ""
+    if len(stdout) > MAX_STDOUT_CHARS:
+        return 4, None
+    return 0, stdout
+
+
+def _report_rows(payload: str, key: str) -> list[dict[str, object]]:
+    """Extract the first report section list for ``key`` (``lv`` or ``pv``)."""
+    data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise ValueError("expected object")
+    report = data.get("report")
+    if not isinstance(report, list) or not report:
+        raise ValueError("missing report")
+    section = report[0]
+    if not isinstance(section, dict):
+        raise ValueError("bad report section")
+    rows = section.get(key)
+    if not isinstance(rows, list):
+        raise ValueError(f"missing {key} rows")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _parse_positive_bytes(raw: object) -> int:
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("invalid size")
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, float):
+        if not raw.is_integer():
+            raise ValueError("non-integer size")
+        value = int(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise ValueError("empty size")
+        # Accept plain integer strings from --units b --nosuffix.
+        if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+            value = int(text)
+        else:
+            # Some LVM builds still emit floats as strings.
+            value = int(float(text))
+    else:
+        raise ValueError("invalid size type")
+    if value <= 0:
+        raise ValueError("non-positive size")
+    return value
+
+
+def _parse_data_percent(raw: object) -> float:
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("invalid data_percent")
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise ValueError("empty data_percent")
+        value = float(text)
+    else:
+        raise ValueError("invalid data_percent type")
+    if value < 0.0 or value > 100.0:
+        raise ValueError("data_percent out of range")
+    return value
+
+
+def parse_thin_pool_lvs_json(payload: str) -> dict[str, int | float]:
+    """Parse ``lvs`` JSON for exactly one ``pve/data`` thin-pool row."""
+    rows = _report_rows(payload, "lv")
+    if len(rows) != 1:
+        raise ValueError(f"expected exactly one lv row, got {len(rows)}")
+    row = rows[0]
+    total = _parse_positive_bytes(row.get("lv_size"))
+    usage = _parse_data_percent(row.get("data_percent"))
+    used = int(total * usage / 100.0)
+    if used > total:
+        used = total
+    if used < 0:
+        raise ValueError("negative used")
+    free = total - used
+    if free < 0:
+        raise ValueError("negative free")
+    return {
+        "total_bytes": total,
+        "used_bytes": used,
+        "free_bytes": free,
+        "usage_percent": usage,
+    }
+
+
+def parse_pvs_json(payload: str) -> int:
+    """Sum ``pv_size`` for rows whose ``vg_name`` is exactly ``pve``.
+
+    Queries return all PVs; filtering is done here so ``pvs`` is never given a
+    VG name as a positional argument (those are PV/device paths).
+    """
+    rows = _report_rows(payload, "pv")
+    total = 0
+    matched = 0
+    for row in rows:
+        vg_name = row.get("vg_name")
+        if not isinstance(vg_name, str) or vg_name != VG_TARGET:
+            continue
+        # Fail closed on malformed sizes for the target VG only.
+        total += _parse_positive_bytes(row.get("pv_size"))
+        matched += 1
+    if matched == 0:
+        raise ValueError("no pve pv rows")
+    if total <= 0:
+        raise ValueError("non-positive pv total")
+    return total
+
+
+def _build_lvs_command() -> list[str]:
+    return [
+        LVS_BINARY,
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--readonly",
+        "-o",
+        "lv_size,data_percent",
+        LV_TARGET,
+    ]
+
+
+def _build_pvs_command() -> list[str]:
+    # No positional PV/device arguments — filter by vg_name in JSON instead.
+    return [
+        PVS_BINARY,
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--readonly",
+        "-o",
+        "pv_size,vg_name",
+    ]
+
+
+def _collect() -> tuple[int, dict[str, object] | None]:
+    if not Path(LVS_BINARY).is_file() or not Path(PVS_BINARY).is_file():
+        return 6, None
+
+    code, lvs_stdout = _run_lvm(_build_lvs_command())
+    if lvs_stdout is None:
+        return code, None
+
+    code, pvs_stdout = _run_lvm(_build_pvs_command())
+    if pvs_stdout is None:
+        return code, None
+
+    try:
+        vm_storage = parse_thin_pool_lvs_json(lvs_stdout)
+        physical_total = parse_pvs_json(pvs_stdout)
+    except (json.JSONDecodeError, ValueError, TypeError, ArithmeticError):
+        return 4, None
+
+    return 0, {
+        "vm_storage": vm_storage,
+        "physical_storage_total_bytes": physical_total,
+    }
+
+
+def main(argv: list[str]) -> int:
+    _scrub_environment()
+    with contextlib.suppress(OSError):
+        os.chdir(SAFE_CWD)
+
+    if len(argv) != 1:
+        _log("invalid_request")
+        return 2
+
+    code, payload = _collect()
+    if payload is None:
+        _log(
+            {
+                4: "command_failed",
+                5: "timeout",
+                6: "configuration_error",
+                7: "unexpected_error",
+            }.get(code, "command_failed")
+        )
+        return code
+
+    sys.stdout.write(json.dumps(payload, separators=(",", ":")))
+    sys.stdout.write("\n")
+    _log("success")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv))
+    except SystemExit:
+        raise
+    except Exception:
+        _log("unexpected_error")
+        raise SystemExit(7) from None

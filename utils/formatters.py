@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from html import escape as _html_escape
 
 # Consistent status symbols across the whole UI.
@@ -81,7 +82,8 @@ def format_bytes_as_gb(num_bytes: int | None) -> str:
     """Render a byte count as a compact GiB string labeled ``GB``.
 
     Values under 100 GiB keep one decimal place (``31.4 GB``); larger values
-    round to whole numbers (``374 GB``).
+    round to whole numbers (``374 GB``). Binary GiB math is used consistently;
+    the UI label remains ``GB`` for brevity.
     """
     if num_bytes is None or num_bytes < 0:
         return EMPTY_VALUE
@@ -89,6 +91,14 @@ def format_bytes_as_gb(num_bytes: int | None) -> str:
     if gib >= 100:
         return f"{gib:.0f} GB"
     return f"{gib:.1f} GB"
+
+
+def format_usage_percent(value: float | None) -> str:
+    """Render a usage percentage with one decimal place (``37.2%``)."""
+    if value is None or value < 0 or value > 100:
+        return EMPTY_VALUE
+    quantized = Decimal(str(value)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return f"{quantized}%"
 
 
 def truncate(text: str, limit: int = OUTPUT_BLOCK_LIMIT, suffix: str = "…") -> str:

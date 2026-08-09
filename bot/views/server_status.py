@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from models.server_status import ServerStatus
-from utils.formatters import escape, format_bytes_as_gb, format_uptime
+from utils.formatters import escape, format_bytes_as_gb, format_uptime, format_usage_percent
 
 
 def render_server_status(status: ServerStatus) -> str:
@@ -19,11 +19,29 @@ def render_server_status(status: ServerStatus) -> str:
         lines.append("Unavailable")
 
     lines.append("")
-    lines.append("💾 <b>Disk</b>")
-    if status.has_disk:
-        lines.append(f"Used: {escape(format_bytes_as_gb(status.disk_used_bytes))}")
-        lines.append(f"Free: {escape(format_bytes_as_gb(status.disk_free_bytes))}")
-        lines.append(f"Total: {escape(format_bytes_as_gb(status.disk_total_bytes))}")
+    lines.append("💾 <b>System Storage</b>")
+    if status.has_system_storage:
+        lines.append(f"Used: {escape(format_bytes_as_gb(status.system_storage_used_bytes))}")
+        lines.append(f"Free: {escape(format_bytes_as_gb(status.system_storage_free_bytes))}")
+        lines.append(f"Total: {escape(format_bytes_as_gb(status.system_storage_total_bytes))}")
+    else:
+        lines.append("Unavailable")
+
+    lines.append("")
+    lines.append("🗄 <b>VM Storage</b>")
+    if status.has_vm_storage:
+        lines.append(f"Used: {escape(format_bytes_as_gb(status.vm_storage_used_bytes))}")
+        lines.append(f"Free: {escape(format_bytes_as_gb(status.vm_storage_free_bytes))}")
+        lines.append(f"Total: {escape(format_bytes_as_gb(status.vm_storage_total_bytes))}")
+        lines.append(f"Usage: {escape(format_usage_percent(status.vm_storage_usage_percent))}")
+    else:
+        lines.append("Unavailable")
+
+    lines.append("")
+    # PV size from LVM metadata — not the whole raw NVMe device capacity.
+    lines.append("💽 <b>Physical Storage</b>")
+    if status.has_physical_storage:
+        lines.append(f"Total: {escape(format_bytes_as_gb(status.physical_storage_total_bytes))}")
     else:
         lines.append("Unavailable")
 

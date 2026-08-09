@@ -83,6 +83,7 @@ def log_startup_diagnostics(settings: Settings) -> None:
         logger.info("Database path configured")
     logger.info("Reminder scheduler: enabled")
     logger.info("Authorized Telegram users: %d", len(settings.allowed_user_ids))
+    logger.info("Storage status helper: %s", settings.storage_status_helper)
     if settings.vm_feature_enabled:
         logger.info("VM allowlist size: %d", len(settings.vm_allowlist))
         logger.info("VM list helper: %s", settings.vm_list_helper)

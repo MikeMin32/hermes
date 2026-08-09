@@ -56,6 +56,7 @@ def test_settings_defaults() -> None:
     settings = make_settings()
     assert settings.vm_control_helper == "/usr/local/sbin/hermes-vm-control"
     assert settings.vm_list_helper == "/usr/local/sbin/hermes-vm-list"
+    assert settings.storage_status_helper == "/usr/local/sbin/hermes-storage-status"
     assert settings.rate_limit_max_calls == 3
     assert settings.rate_limit_window_seconds == 60.0
     assert settings.vm_allowlist == frozenset({101, 108})
@@ -66,6 +67,8 @@ def test_helper_paths_not_overridable() -> None:
         make_settings(vm_control_helper="/tmp/evil")
     with pytest.raises(ValidationError):
         make_settings(vm_list_helper="/opt/hermes/evil")
+    with pytest.raises(ValidationError):
+        make_settings(storage_status_helper="/tmp/evil-storage")
 
 
 def test_rate_limit_bounds() -> None:

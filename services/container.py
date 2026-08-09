@@ -64,7 +64,7 @@ def build_services(settings: Settings) -> ServiceContainer:
         settings=settings,
         proxmox=proxmox,
         vm_control=vm_control,
-        server_status=ServerStatusService(),
+        server_status=ServerStatusService(settings),
         pending_actions=PendingActionStore(ttl_seconds=settings.pending_action_ttl_seconds),
         rate_limiter=RateLimiter(
             max_calls=settings.rate_limit_max_calls,

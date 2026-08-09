@@ -16,9 +16,14 @@ class ServerStatus:
     ram_total_bytes: int | None = None
     ram_used_bytes: int | None = None
     ram_available_bytes: int | None = None
-    disk_total_bytes: int | None = None
-    disk_used_bytes: int | None = None
-    disk_free_bytes: int | None = None
+    system_storage_total_bytes: int | None = None
+    system_storage_used_bytes: int | None = None
+    system_storage_free_bytes: int | None = None
+    vm_storage_total_bytes: int | None = None
+    vm_storage_used_bytes: int | None = None
+    vm_storage_free_bytes: int | None = None
+    vm_storage_usage_percent: float | None = None
+    physical_storage_total_bytes: int | None = None
     uptime_seconds: int | None = None
 
     @property
@@ -30,12 +35,25 @@ class ServerStatus:
         )
 
     @property
-    def has_disk(self) -> bool:
+    def has_system_storage(self) -> bool:
         return (
-            self.disk_total_bytes is not None
-            and self.disk_used_bytes is not None
-            and self.disk_free_bytes is not None
+            self.system_storage_total_bytes is not None
+            and self.system_storage_used_bytes is not None
+            and self.system_storage_free_bytes is not None
         )
+
+    @property
+    def has_vm_storage(self) -> bool:
+        return (
+            self.vm_storage_total_bytes is not None
+            and self.vm_storage_used_bytes is not None
+            and self.vm_storage_free_bytes is not None
+            and self.vm_storage_usage_percent is not None
+        )
+
+    @property
+    def has_physical_storage(self) -> bool:
+        return self.physical_storage_total_bytes is not None
 
     @property
     def has_uptime(self) -> bool:
@@ -43,4 +61,10 @@ class ServerStatus:
 
     @property
     def has_any_metric(self) -> bool:
-        return self.has_ram or self.has_disk or self.has_uptime
+        return (
+            self.has_ram
+            or self.has_system_storage
+            or self.has_vm_storage
+            or self.has_physical_storage
+            or self.has_uptime
+        )

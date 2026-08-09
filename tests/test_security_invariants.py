@@ -12,6 +12,7 @@ from bot.keyboards.main import main_menu_keyboard
 from bot.views import render_vm_details
 from models.virtual_machine import VirtualMachine, VmDetails
 from services.proxmox import build_vm_list_command
+from services.server_status import build_storage_status_command
 from services.vm_control import build_vm_control_command
 from tests.conftest import make_settings
 
@@ -66,9 +67,13 @@ def test_vm_details_expose_only_safe_fields() -> None:
 def test_bot_never_invokes_qm_directly() -> None:
     settings = make_settings(helper_command_prefix=("sudo", "-n"))
     list_cmd = build_vm_list_command(settings)
+    storage_cmd = build_storage_status_command(settings)
     control_cmd = build_vm_control_command(settings, "start", 101)
-    for cmd in (list_cmd, control_cmd):
+    for cmd in (list_cmd, storage_cmd, control_cmd):
         assert "qm" not in cmd
+        assert "lvs" not in cmd
+        assert "pvs" not in cmd
+        assert "vgs" not in cmd
         assert cmd[0] == "sudo"
         assert "/usr/local/sbin/" in cmd[2]
 
@@ -108,7 +113,8 @@ def test_no_shell_true_os_system_eval() -> None:
 def test_helpers_do_not_reference_opt_hermes_or_project_imports() -> None:
     control = (ROOT / "deploy" / "hermes-vm-control").read_text(encoding="utf-8")
     listing = (ROOT / "deploy" / "hermes-vm-list").read_text(encoding="utf-8")
-    for source in (control, listing):
+    storage = (ROOT / "deploy" / "hermes-storage-status").read_text(encoding="utf-8")
+    for source in (control, listing, storage):
         assert "/opt/hermes" not in source
         assert "from bot" not in source
         assert "from services" not in source
@@ -122,6 +128,10 @@ def test_helpers_do_not_reference_opt_hermes_or_project_imports() -> None:
     assert 'PVESH_BINARY = "/usr/bin/pvesh"' in listing
     assert "/usr/sbin/qm" not in listing
     assert "QM_BINARY" not in listing
+    assert 'LVS_BINARY = "/usr/sbin/lvs"' in storage
+    assert 'PVS_BINARY = "/usr/sbin/pvs"' in storage
+    assert 'LV_TARGET = "pve/data"' in storage
+    assert "/dev/" not in storage
 
 
 def test_sudoers_least_privilege() -> None:
@@ -132,9 +142,14 @@ def test_sudoers_least_privilege() -> None:
     joined = "\n".join(active)
     assert "/usr/local/sbin/hermes-vm-list" in joined
     assert '/usr/local/sbin/hermes-vm-list ""' in joined
+    assert "/usr/local/sbin/hermes-storage-status" in joined
+    assert '/usr/local/sbin/hermes-storage-status ""' in joined
     assert "/usr/local/sbin/hermes-vm-control" in joined
     assert "qm *" not in joined
     assert "/usr/sbin/qm" not in joined
+    assert "/usr/sbin/lvs" not in joined
+    assert "/usr/sbin/pvs" not in joined
+    assert "/usr/sbin/vgs" not in joined
     assert " ALL" not in joined.replace("ALL=(root)", "")
     assert "SETENV" not in joined
     assert "/bin/sh" not in joined
@@ -156,6 +171,7 @@ def test_systemd_hardening_options() -> None:
     assert "AmbientCapabilities=" in text
     assert "root:hermes" in text
     assert "0640" in text
+    assert "/usr/local/sbin/hermes-storage-status" in text
 
 
 def test_env_example_mandatory_allowlist() -> None:
