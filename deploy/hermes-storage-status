@@ -222,6 +222,9 @@ def parse_pvs_json(payload: str) -> int:
 
 
 def _build_lvs_command() -> list[str]:
+    # Do not pass --readonly here: on this Proxmox/LVM setup, readonly mode
+    # leaves thin-pool data_percent empty, so live Data% is unavailable.
+    # The command remains informational (report-only); no write LVM ops are used.
     return [
         LVS_BINARY,
         "--reportformat",
@@ -229,7 +232,6 @@ def _build_lvs_command() -> list[str]:
         "--units",
         "b",
         "--nosuffix",
-        "--readonly",
         "-o",
         "lv_size,data_percent",
         LV_TARGET,

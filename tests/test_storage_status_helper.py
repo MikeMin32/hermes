@@ -110,17 +110,18 @@ def test_lvs_and_pvs_argv_shape(tmp_path: Path) -> None:
     )
     result = _run_patched(tmp_path, lvs_script=lvs_script, pvs_script=pvs_script)
     assert result.returncode == 0
-    assert lvs_log.read_text().splitlines() == [
+    lvs_argv = lvs_log.read_text().splitlines()
+    assert lvs_argv == [
         "--reportformat",
         "json",
         "--units",
         "b",
         "--nosuffix",
-        "--readonly",
         "-o",
         "lv_size,data_percent",
         "pve/data",
     ]
+    assert "--readonly" not in lvs_argv
     pvs_argv = pvs_log.read_text().splitlines()
     assert pvs_argv == [
         "--reportformat",
@@ -132,6 +133,7 @@ def test_lvs_and_pvs_argv_shape(tmp_path: Path) -> None:
         "-o",
         "pv_size,vg_name",
     ]
+    assert "--readonly" in pvs_argv
     assert "pve" not in pvs_argv
     assert not any(arg.startswith("/dev/") for arg in pvs_argv)
 
