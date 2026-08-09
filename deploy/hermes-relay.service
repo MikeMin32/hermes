@@ -4,6 +4,9 @@ Documentation=file:///opt/hermes/README.md
 After=network-online.target
 Wants=network-online.target
 
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
 [Service]
 Type=simple
 User=hermes
@@ -20,8 +23,6 @@ ExecStart=/opt/hermes/venv/bin/python /opt/hermes/app.py
 
 Restart=on-failure
 RestartSec=10
-StartLimitBurst=5
-StartLimitIntervalSec=300
 
 Environment=PYTHONUNBUFFERED=1
 StandardOutput=journal
@@ -43,22 +44,22 @@ SyslogIdentifier=hermes-relay
 # ---------------------------------------------------------------------------
 NoNewPrivileges=no
 PrivateTmp=yes
-PrivateDevices=yes
+PrivateDevices=no
 ProtectSystem=strict
 ProtectHome=yes
-ProtectKernelTunables=yes
+ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
 UMask=0027
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 MemoryDenyWriteExecute=yes
 AmbientCapabilities=
 
 # Application code under /opt/hermes and the SQLite state directory.
-ReadWritePaths=/opt/hermes /var/lib/hermes-relay
+ReadWritePaths=/var/lib/hermes-relay /etc/pve /var/lib/pve-cluster /var/log/pve/tasks
 ReadOnlyPaths=/usr/local/sbin/hermes-vm-control /usr/local/sbin/hermes-vm-list /etc/hermes-relay
 
 [Install]
