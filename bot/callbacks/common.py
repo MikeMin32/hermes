@@ -9,6 +9,7 @@ from aiogram.filters.callback_data import CallbackData
 
 class Section(StrEnum):
     MAIN = "main"
+    SERVER_STATUS = "status"
     VIRTUAL_MACHINES = "vm"
     EXPIRATIONS = "exp"
 

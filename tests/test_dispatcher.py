@@ -129,7 +129,36 @@ async def test_unauthorized_callback_is_denied(dispatcher, bot, captured) -> Non
     assert captured["edited"] == []
 
 
+async def test_unauthorized_server_status_is_denied(dispatcher, bot, captured) -> None:
+    data = NavigationCallback(section=Section.SERVER_STATUS).pack()
+    await dispatcher.feed_update(bot, callback_update(BLOCKED_ID, data))
+    assert captured["answered"][0][0] == ACCESS_DENIED_TEXT
+    assert captured["edited"] == []
+
+
 async def test_authorized_vm_list_callback(dispatcher, bot, captured) -> None:
     await dispatcher.feed_update(bot, callback_update(ALLOWED_ID, VmListCallback().pack()))
     assert captured["edited"]
     assert "Virtual Machines" in captured["edited"][0]
+
+
+async def test_authorized_server_status_callback(dispatcher, bot, captured, monkeypatch) -> None:
+    from models.server_status import ServerStatus
+
+    async def fake_status() -> ServerStatus:
+        return ServerStatus(
+            ram_total_bytes=62 * 1024**3,
+            ram_used_bytes=31 * 1024**3,
+            ram_available_bytes=31 * 1024**3,
+            disk_total_bytes=900 * 1024**3,
+            disk_used_bytes=374 * 1024**3,
+            disk_free_bytes=526 * 1024**3,
+            uptime_seconds=3600,
+        )
+
+    monkeypatch.setattr(dispatcher["services"].server_status, "get_status", fake_status)
+    data = NavigationCallback(section=Section.SERVER_STATUS).pack()
+    await dispatcher.feed_update(bot, callback_update(ALLOWED_ID, data))
+    assert captured["edited"]
+    assert "Server Status" in captured["edited"][0]
+    assert "RAM" in captured["edited"][0]

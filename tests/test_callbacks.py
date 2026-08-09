@@ -6,6 +6,7 @@ import pytest
 from aiogram.filters.callback_data import CallbackData
 
 from bot.callbacks.common import NavigationCallback, Section
+from bot.callbacks.server_status import ServerStatusCallback
 from bot.callbacks.virtual_machines import (
     VmAction,
     VmConfirmCallback,
@@ -63,6 +64,7 @@ def test_navigation_callback_round_trip() -> None:
 def test_section_enum_has_no_proxy_manager() -> None:
     assert list(Section) == [
         Section.MAIN,
+        Section.SERVER_STATUS,
         Section.VIRTUAL_MACHINES,
         Section.EXPIRATIONS,
     ]
@@ -102,6 +104,8 @@ def test_callback_payloads_fit_telegram_limit() -> None:
     payloads = [
         VmListCallback(refresh=True).pack(),
         VmDetailsCallback(vmid=999999, refresh=True).pack(),
+        ServerStatusCallback(refresh=True).pack(),
+        NavigationCallback(section=Section.SERVER_STATUS).pack(),
         NavigationCallback(section=Section.VIRTUAL_MACHINES).pack(),
         NavigationCallback(section=Section.EXPIRATIONS).pack(),
         VmConfirmCallback(action_id="A" * 32).pack(),
@@ -118,7 +122,14 @@ def test_callback_payloads_fit_telegram_limit() -> None:
 
 def test_main_menu_has_virtual_machines_and_expirations() -> None:
     texts = [b.text for row in main_menu_keyboard().inline_keyboard for b in row]
-    assert texts == ["🖥 Virtual Machines", "⏳ Expirations"]
+    assert texts == ["📊 Server Status", "🖥 Virtual Machines", "⏳ Expirations"]
+
+
+def test_server_status_callback_round_trip() -> None:
+    packed = ServerStatusCallback(refresh=True).pack()
+    parsed = _unpack(ServerStatusCallback, packed)
+    assert isinstance(parsed, ServerStatusCallback)
+    assert parsed.refresh is True
 
 
 def test_vm_list_keyboard_labels() -> None:

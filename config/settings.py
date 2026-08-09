@@ -277,6 +277,9 @@ class Settings(BaseModel):
     # Helper-backed VM list/details reads (separate from privileged action limit).
     vm_read_rate_limit_max_calls: int = Field(default=10, ge=1, le=60)
     vm_read_rate_limit_window_seconds: float = Field(default=60.0, ge=30, le=3600)
+    # Lightweight Server Status open/refresh reads (local /proc + disk_usage).
+    status_read_rate_limit_max_calls: int = Field(default=10, ge=1, le=60)
+    status_read_rate_limit_window_seconds: float = Field(default=60.0, ge=30, le=3600)
 
     database_path: Path = DEFAULT_DATABASE_PATH
     timezone: str = DEFAULT_TIMEZONE
@@ -511,6 +514,10 @@ def load_settings(
             rate_limit_window_seconds=_env_float("RATE_LIMIT_WINDOW_SECONDS", 60.0),
             vm_read_rate_limit_max_calls=_env_int("VM_READ_RATE_LIMIT_MAX_CALLS", 10),
             vm_read_rate_limit_window_seconds=_env_float("VM_READ_RATE_LIMIT_WINDOW_SECONDS", 60.0),
+            status_read_rate_limit_max_calls=_env_int("STATUS_READ_RATE_LIMIT_MAX_CALLS", 10),
+            status_read_rate_limit_window_seconds=_env_float(
+                "STATUS_READ_RATE_LIMIT_WINDOW_SECONDS", 60.0
+            ),
             database_path=database_path,
             timezone=_env("HERMES_TIMEZONE", DEFAULT_TIMEZONE) or DEFAULT_TIMEZONE,
             expiring_soon_days=_env_int("EXPIRING_SOON_DAYS", 30),

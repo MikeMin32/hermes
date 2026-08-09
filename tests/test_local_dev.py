@@ -129,13 +129,13 @@ def test_missing_helper_does_not_infer_development(
 def test_vm_feature_disabled_hides_menu() -> None:
     settings = make_settings(vm_feature_enabled=False, vm_allowlist=frozenset())
     texts = [b.text for row in main_menu_keyboard(settings).inline_keyboard for b in row]
-    assert texts == ["⏳ Expirations"]
+    assert texts == ["📊 Server Status", "⏳ Expirations"]
 
 
 def test_vm_feature_enabled_shows_menu() -> None:
     settings = make_settings(vm_feature_enabled=True)
     texts = [b.text for row in main_menu_keyboard(settings).inline_keyboard for b in row]
-    assert texts == ["🖥 Virtual Machines", "⏳ Expirations"]
+    assert texts == ["📊 Server Status", "🖥 Virtual Machines", "⏳ Expirations"]
 
 
 def test_vm_feature_disabled_skips_vm_services() -> None:

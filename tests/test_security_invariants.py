@@ -37,7 +37,7 @@ def _python_files() -> list[Path]:
 
 def test_proxy_manager_absent_from_menu() -> None:
     texts = [button.text for row in main_menu_keyboard().inline_keyboard for button in row]
-    assert texts == ["🖥 Virtual Machines", "⏳ Expirations"]
+    assert texts == ["📊 Server Status", "🖥 Virtual Machines", "⏳ Expirations"]
     assert "Proxy Manager" not in texts
 
 
@@ -165,6 +165,7 @@ def test_env_example_mandatory_allowlist() -> None:
     assert "HERMES_VM_FEATURE_ENABLED=true" in text
     assert "RATE_LIMIT_MAX_CALLS=3" in text
     assert "VM_READ_RATE_LIMIT_MAX_CALLS=10" in text
+    assert "STATUS_READ_RATE_LIMIT_MAX_CALLS=10" in text
     assert "chown root:hermes" in text
     assert "chmod 0640" in text
     assert "HERMES_DATABASE_PATH=/var/lib/hermes-relay/hermes.db" in text

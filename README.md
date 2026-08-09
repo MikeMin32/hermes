@@ -16,6 +16,7 @@ long polling — no inbound ports or public webhook.
 Production (VM feature enabled):
 
 ```text
+📊 Server Status
 🖥 Virtual Machines
 ⏳ Expirations
 ```
@@ -23,6 +24,7 @@ Production (VM feature enabled):
 Local development with `HERMES_VM_FEATURE_ENABLED=false`:
 
 ```text
+📊 Server Status
 ⏳ Expirations
 ```
 
@@ -72,7 +74,8 @@ later through migrations.
 8. **Rate limits** (per authorized user):
    - **3 privileged VM actions / 60 seconds** (pending-action creation)
    - **10 VM list/details reads / 60 seconds** (helper-backed reads)
-   Concurrent list callbacks coalesce to one in-flight helper call.
+   - **10 Server Status reads / 60 seconds** (local `/proc` + root disk)
+   Concurrent list/status callbacks coalesce to one in-flight collection.
 9. **Graceful only**: `qm start|shutdown|reboot`. No force stop/reset/destroy
    fallback on timeout or failure. Listing is **JSON-only** via
    `pvesh get /nodes/<node>/qemu` (no text `qm list` fallback).

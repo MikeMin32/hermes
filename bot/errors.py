@@ -19,6 +19,8 @@ PROXMOX_UNAVAILABLE = (
     f"{SYMBOL_UNAVAILABLE} The VM list is unavailable right now.\n\nTry again in a moment."
 )
 
+SERVER_STATUS_UNAVAILABLE = f"{SYMBOL_UNAVAILABLE} Unable to read server status."
+
 RATE_LIMITED = (
     f"{SYMBOL_UNAVAILABLE} Too many privileged actions. Please wait a moment and try again."
 )

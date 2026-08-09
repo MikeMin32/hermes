@@ -47,6 +47,8 @@ def make_settings(**overrides: object) -> Settings:
         "rate_limit_window_seconds": 60.0,
         "vm_read_rate_limit_max_calls": 10,
         "vm_read_rate_limit_window_seconds": 60.0,
+        "status_read_rate_limit_max_calls": 10,
+        "status_read_rate_limit_window_seconds": 60.0,
         "database_path": db_path,
         "timezone": "UTC",
         "reminder_notification_time": "07:30",

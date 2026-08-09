@@ -430,7 +430,7 @@ async def test_search_pagination_and_injection_safe(services) -> None:
 
 async def test_main_menu_has_expirations() -> None:
     texts = [b.text for row in main_menu_keyboard().inline_keyboard for b in row]
-    assert texts == ["🖥 Virtual Machines", "⏳ Expirations"]
+    assert texts == ["📊 Server Status", "🖥 Virtual Machines", "⏳ Expirations"]
     assert Section.EXPIRATIONS.value == "exp"
 
 

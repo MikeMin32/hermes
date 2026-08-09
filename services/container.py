@@ -20,6 +20,7 @@ from services.proxmox import ProxmoxService
 from services.rate_limit import RateLimiter
 from services.reminder_scheduler import ReminderScheduler
 from services.reminder_service import ReminderService
+from services.server_status import ServerStatusService
 from services.vm_control import VmControlService
 
 
@@ -28,9 +29,11 @@ class ServiceContainer:
     settings: Settings
     proxmox: ProxmoxService | None
     vm_control: VmControlService | None
+    server_status: ServerStatusService
     pending_actions: PendingActionStore
     rate_limiter: RateLimiter
     vm_read_rate_limiter: RateLimiter
+    status_read_rate_limiter: RateLimiter
     vm_locks: VmLockRegistry
     database: Database
     expiration_repo: ExpirationRepository
@@ -61,6 +64,7 @@ def build_services(settings: Settings) -> ServiceContainer:
         settings=settings,
         proxmox=proxmox,
         vm_control=vm_control,
+        server_status=ServerStatusService(),
         pending_actions=PendingActionStore(ttl_seconds=settings.pending_action_ttl_seconds),
         rate_limiter=RateLimiter(
             max_calls=settings.rate_limit_max_calls,
@@ -69,6 +73,10 @@ def build_services(settings: Settings) -> ServiceContainer:
         vm_read_rate_limiter=RateLimiter(
             max_calls=settings.vm_read_rate_limit_max_calls,
             window_seconds=settings.vm_read_rate_limit_window_seconds,
+        ),
+        status_read_rate_limiter=RateLimiter(
+            max_calls=settings.status_read_rate_limit_max_calls,
+            window_seconds=settings.status_read_rate_limit_window_seconds,
         ),
         vm_locks=VmLockRegistry("vm"),
         database=database,

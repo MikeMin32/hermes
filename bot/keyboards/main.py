@@ -1,6 +1,6 @@
 """Main menu keyboard.
 
-Top-level sections: Virtual Machines (optional) and Expirations.
+Top-level sections: Server Status, Virtual Machines (optional), and Expirations.
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ def main_menu_keyboard(
 ) -> InlineKeyboardMarkup:
     """Build the top-level menu.
 
-    When the VM feature is disabled, only Expirations is shown. Production with
-    ``HERMES_VM_FEATURE_ENABLED=true`` keeps both entries.
+    Server Status is always shown. When the VM feature is disabled, Virtual
+    Machines is omitted. Production with ``HERMES_VM_FEATURE_ENABLED=true``
+    keeps all three entries.
     """
     if vm_feature_enabled is None:
         enabled = True if settings is None else settings.vm_feature_enabled
@@ -28,6 +29,10 @@ def main_menu_keyboard(
         enabled = vm_feature_enabled
 
     builder = InlineKeyboardBuilder()
+    builder.button(
+        text="📊 Server Status",
+        callback_data=NavigationCallback(section=Section.SERVER_STATUS),
+    )
     if enabled:
         builder.button(
             text="🖥 Virtual Machines",

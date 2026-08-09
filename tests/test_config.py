@@ -145,5 +145,6 @@ def test_load_settings_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert isinstance(settings.bot_token, SecretStr)
     assert settings.rate_limit_max_calls == 3
     assert settings.vm_read_rate_limit_max_calls == 10
+    assert settings.status_read_rate_limit_max_calls == 10
     assert settings.hermes_env.value == "production"
     assert settings.vm_feature_enabled is True

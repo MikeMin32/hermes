@@ -77,6 +77,20 @@ def format_uptime(seconds: int | None) -> str:
     return f"{minutes}m"
 
 
+def format_bytes_as_gb(num_bytes: int | None) -> str:
+    """Render a byte count as a compact GiB string labeled ``GB``.
+
+    Values under 100 GiB keep one decimal place (``31.4 GB``); larger values
+    round to whole numbers (``374 GB``).
+    """
+    if num_bytes is None or num_bytes < 0:
+        return EMPTY_VALUE
+    gib = num_bytes / (1024**3)
+    if gib >= 100:
+        return f"{gib:.0f} GB"
+    return f"{gib:.1f} GB"
+
+
 def truncate(text: str, limit: int = OUTPUT_BLOCK_LIMIT, suffix: str = "…") -> str:
     """Truncate ``text`` to ``limit`` characters on a line or word boundary."""
     if limit <= 0:

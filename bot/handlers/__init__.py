@@ -2,7 +2,7 @@
 
 from aiogram import Router
 
-from bot.handlers import errors, expirations, start, virtual_machines
+from bot.handlers import errors, expirations, server_status, start, virtual_machines
 
 
 def build_router() -> Router:
@@ -15,6 +15,7 @@ def build_router() -> Router:
     that errors raised in any child propagate up to it.
     """
     root = Router(name="hermes")
+    root.include_router(server_status.build_router())
     root.include_router(virtual_machines.build_router())
     root.include_router(expirations.build_router())
     root.include_router(start.build_router())
