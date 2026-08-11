@@ -64,6 +64,16 @@ def test_vm_details_expose_only_safe_fields() -> None:
         assert forbidden not in text
 
 
+def test_vm_details_network_label_is_not_a_full_ip() -> None:
+    text = render_vm_details(
+        VmDetails(vm=VirtualMachine(vmid=108, status="running", uptime_seconds=60))
+    )
+    assert "VM108 - 155.103.170" in text
+    assert "155.103.170." not in text
+    for forbidden in ("Name:", "Local IP", "RDP", "GOST", "proxy", "Proxy"):
+        assert forbidden not in text
+
+
 def test_bot_never_invokes_qm_directly() -> None:
     settings = make_settings(helper_command_prefix=("sudo", "-n"))
     list_cmd = build_vm_list_command(settings)

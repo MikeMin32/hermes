@@ -8,9 +8,12 @@ import pytest
 
 from utils.formatters import (
     TELEGRAM_MESSAGE_LIMIT,
+    VM_NETWORK_LABELS,
     escape,
     format_output_block,
     format_uptime,
+    format_vm_label,
+    format_vm_status_line,
     optional,
     truncate,
 )
@@ -280,3 +283,31 @@ def test_format_uptime() -> None:
     assert format_uptime(30) == "30s"
     assert format_uptime(None) == "—"
     assert format_uptime(-1) == "—"
+
+
+def test_format_vm_label_includes_mapped_network_id() -> None:
+    assert format_vm_label(103) == "VM103 - 95.134.115"
+    assert format_vm_label(104) == "VM104 - 102.135.20"
+    assert format_vm_label(105) == "VM105 - 9.142.199"
+    assert format_vm_label(106) == "VM106 - 109.229.219"
+    assert format_vm_label(108) == "VM108 - 155.103.170"
+    assert format_vm_label(109) == "VM109 - 91.124.242"
+
+
+def test_format_vm_label_falls_back_without_mapping() -> None:
+    assert format_vm_label(101) == "VM101"
+    assert format_vm_label(999) == "VM999"
+
+
+def test_format_vm_status_line_with_and_without_mapping() -> None:
+    assert format_vm_status_line(103, "running") == "VM103 - 95.134.115 - Running"
+    assert format_vm_status_line(101, "stopped") == "VM101 - Stopped"
+
+
+def test_vm_network_labels_are_three_octets_only() -> None:
+    for vmid, label in VM_NETWORK_LABELS.items():
+        parts = label.split(".")
+        assert len(parts) == 3, vmid
+        assert all(part.isdigit() for part in parts), label
+        # Never a fourth octet / full IPv4 in the display map.
+        assert label.count(".") == 2

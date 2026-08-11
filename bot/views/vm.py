@@ -1,7 +1,8 @@
 """Message text rendering.
 
 All dynamic values are escaped before they enter the HTML output. VM pages show
-only VMID, status and uptime — never names, IPs, RDP, GOST or proxy details.
+only VMID (plus an optional short display network label), status and uptime —
+never names, full IPs, RDP, GOST or proxy details.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from utils.formatters import (
     SYMBOL_UNAVAILABLE,
     escape,
     format_uptime,
+    format_vm_label,
+    format_vm_status_line,
     vm_status_label,
     vm_status_symbol,
 )
@@ -35,7 +38,7 @@ def render_vm_list(machines: Sequence[VirtualMachine]) -> str:
         return "\n".join(lines)
     for vm in machines:
         lines.append(
-            f"{vm_status_symbol(vm.status)} VM{vm.vmid} — {escape(vm_status_label(vm.status))}"
+            f"{vm_status_symbol(vm.status)} {escape(format_vm_status_line(vm.vmid, vm.status))}"
         )
     return "\n".join(lines)
 
@@ -43,7 +46,7 @@ def render_vm_list(machines: Sequence[VirtualMachine]) -> str:
 def render_vm_details(details: VmDetails) -> str:
     vm = details.vm
     lines = [
-        f"🖥 <b>VM{vm.vmid}</b>",
+        f"🖥 <b>{escape(format_vm_label(vm.vmid))}</b>",
         "",
         f"Status: {vm_status_symbol(vm.status)} {escape(vm_status_label(vm.status))}",
     ]
@@ -57,12 +60,12 @@ def render_vm_details(details: VmDetails) -> str:
 
 
 def render_vm_action_progress(vmid: int, action_label: str) -> str:
-    return f"{SYMBOL_RUNNING} {escape(action_label)} VM{vmid}…"
+    return f"{SYMBOL_RUNNING} {escape(action_label)} {escape(format_vm_label(vmid))}…"
 
 
 def render_vm_confirmation(vmid: int, action_label: str) -> str:
     return (
-        f"{SYMBOL_UNAVAILABLE} <b>{escape(action_label)} VM{vmid}?</b>\n\n"
+        f"{SYMBOL_UNAVAILABLE} <b>{escape(action_label)} {escape(format_vm_label(vmid))}?</b>\n\n"
         "Confirm to continue. This confirmation expires shortly."
     )
 
@@ -76,10 +79,11 @@ def render_vm_action_result(
     reason: str | None = None,
     transitional_note: str | None = None,
 ) -> str:
+    label = escape(format_vm_label(vmid))
     header = (
-        f"{SYMBOL_DONE} {escape(action_label)} completed for VM{vmid}"
+        f"{SYMBOL_DONE} {escape(action_label)} completed for {label}"
         if success
-        else f"{SYMBOL_FAILED} {escape(action_label)} failed for VM{vmid}"
+        else f"{SYMBOL_FAILED} {escape(action_label)} failed for {label}"
     )
     lines = [header]
     if transitional_note:

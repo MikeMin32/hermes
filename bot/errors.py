@@ -6,7 +6,7 @@ output, no credentials, no infrastructure details.
 
 from __future__ import annotations
 
-from utils.formatters import SYMBOL_FAILED, SYMBOL_UNAVAILABLE
+from utils.formatters import SYMBOL_FAILED, SYMBOL_UNAVAILABLE, format_vm_label
 
 UNEXPECTED = (
     f"{SYMBOL_FAILED} Something went wrong while handling that request.\n\n"
@@ -47,16 +47,22 @@ RECORD_UNAVAILABLE = f"{SYMBOL_UNAVAILABLE} That record is not available."
 
 
 def vm_not_found(vmid: int) -> str:
-    return f"{SYMBOL_UNAVAILABLE} VM{vmid} is not available.\n\nRefresh the list and try again."
+    return (
+        f"{SYMBOL_UNAVAILABLE} {format_vm_label(vmid)} is not available.\n\n"
+        "Refresh the list and try again."
+    )
 
 
 def vm_state_changed(vmid: int, expected: str, actual: str) -> str:
     return (
-        f"{SYMBOL_UNAVAILABLE} VM{vmid} is no longer {expected} "
+        f"{SYMBOL_UNAVAILABLE} {format_vm_label(vmid)} is no longer {expected} "
         f"(current state: {actual}).\n\n"
         "The operation was not started. Refresh to see the current state."
     )
 
 
 def vm_busy(vmid: int) -> str:
-    return f"{SYMBOL_UNAVAILABLE} Another operation is already running for VM{vmid}"
+    return (
+        f"{SYMBOL_UNAVAILABLE} Another operation is already running for "
+        f"{format_vm_label(vmid)}"
+    )

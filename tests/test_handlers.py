@@ -101,9 +101,11 @@ def services(monkeypatch):
 
 async def test_vm_list_is_rendered(services, telegram) -> None:
     await vm_handlers.show_list(make_callback(), VmListCallback(), services)
-    assert "VM101" in telegram.last_text
-    assert "VM108" in telegram.last_text
+    assert "VM101 - Running" in telegram.last_text
+    assert "VM108 - 155.103.170 - Stopped" in telegram.last_text
     assert "ubuntu" not in telegram.last_text.lower()
+    # Display labels are three octets only — never a full IPv4 address.
+    assert "155.103.170." not in telegram.last_text
 
 
 async def test_vm_details_only_safe_fields(services, telegram) -> None:
@@ -113,6 +115,12 @@ async def test_vm_details_only_safe_fields(services, telegram) -> None:
     assert "Uptime:" in text
     for forbidden in ("Name:", "Local IP", "RDP", "GOST", "proxy", "Proxy"):
         assert forbidden not in text
+
+
+async def test_vm_details_shows_network_label(services, telegram) -> None:
+    await vm_handlers.show_details(make_callback(), VmDetailsCallback(vmid=108), services)
+    assert "VM108 - 155.103.170" in telegram.last_text
+    assert "155.103.170." not in telegram.last_text
 
 
 async def test_non_allowlisted_vm_not_shown_in_details(services, telegram) -> None:
@@ -136,10 +144,24 @@ async def test_request_action_creates_opaque_confirmation(services, telegram) ->
         VmRequestCallback(vmid=101, action=VmAction.REBOOT),
         services,
     )
+    assert "Reboot VM101?" in telegram.last_text
     confirm = telegram.last_keyboard.inline_keyboard[0][0]
     assert confirm.callback_data.startswith("vmc:")
     assert "101" not in confirm.callback_data
     assert "reboot" not in confirm.callback_data
+
+
+async def test_request_action_confirmation_shows_network_label(services, telegram) -> None:
+    await vm_handlers.request_action(
+        make_callback(),
+        VmRequestCallback(vmid=108, action=VmAction.START),
+        services,
+    )
+    assert "Start VM108 - 155.103.170?" in telegram.last_text
+    confirm = telegram.last_keyboard.inline_keyboard[0][0]
+    assert confirm.callback_data.startswith("vmc:")
+    assert "108" not in confirm.callback_data
+    assert "155.103.170" not in confirm.callback_data
 
 
 async def test_confirm_executes_once(services, telegram) -> None:
@@ -154,7 +176,7 @@ async def test_confirm_executes_once(services, telegram) -> None:
     await vm_handlers.confirm_action(
         make_callback(), VmConfirmCallback(action_id=action_id), services
     )
-    assert "completed for VM108" in telegram.last_text
+    assert "completed for VM108 - 155.103.170" in telegram.last_text
     await vm_handlers.confirm_action(
         make_callback(), VmConfirmCallback(action_id=action_id), services
     )

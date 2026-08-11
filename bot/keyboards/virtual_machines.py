@@ -16,7 +16,7 @@ from bot.callbacks.virtual_machines import (
     VmRequestCallback,
 )
 from models.virtual_machine import VirtualMachine
-from utils.formatters import vm_status_label, vm_status_symbol
+from utils.formatters import format_vm_status_line, vm_status_symbol
 
 _BACK_TO_MENU = InlineKeyboardButton(
     text="◀️ Back", callback_data=NavigationCallback(section=Section.MAIN).pack()
@@ -38,7 +38,7 @@ def vm_list_keyboard(machines: Sequence[VirtualMachine]) -> InlineKeyboardMarkup
     builder = InlineKeyboardBuilder()
     for vm in machines:
         builder.button(
-            text=f"{vm_status_symbol(vm.status)} VM{vm.vmid} — {vm_status_label(vm.status)}",
+            text=f"{vm_status_symbol(vm.status)} {format_vm_status_line(vm.vmid, vm.status)}",
             callback_data=VmDetailsCallback(vmid=vm.vmid),
         )
     builder.adjust(1)

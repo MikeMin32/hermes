@@ -138,8 +138,8 @@ def test_vm_list_keyboard_labels() -> None:
         VirtualMachine(vmid=108, status="stopped"),
     ]
     texts = [b.text for row in vm_list_keyboard(machines).inline_keyboard for b in row]
-    assert "🟢 VM101 — Running" in texts
-    assert "🔴 VM108 — Stopped" in texts
+    assert "🟢 VM101 - Running" in texts
+    assert "🔴 VM108 - 155.103.170 - Stopped" in texts
 
 
 def test_details_keyboard_requests_not_executes() -> None:

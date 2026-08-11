@@ -62,6 +62,35 @@ def vm_status_label(status: str | None) -> str:
     return normalised[:1].upper() + normalised[1:]
 
 
+# Display-only short network identifiers (three octets). Never used for control.
+# Control identity remains the numeric VMID everywhere else.
+VM_NETWORK_LABELS: dict[int, str] = {
+    103: "95.134.115",
+    104: "102.135.20",
+    105: "9.142.199",
+    106: "109.229.219",
+    108: "155.103.170",
+    109: "91.124.242",
+}
+
+
+def format_vm_label(vmid: int) -> str:
+    """UI label for a VM: ``VM103 - 95.134.115``, or ``VM101`` when unmapped."""
+    network = VM_NETWORK_LABELS.get(vmid)
+    if network is None:
+        return f"VM{vmid}"
+    return f"VM{vmid} - {network}"
+
+
+def format_vm_status_line(vmid: int, status: str | None) -> str:
+    """List/button label: ``VM103 - 95.134.115 - Running`` or ``VM101 - Running``."""
+    status_text = vm_status_label(status)
+    network = VM_NETWORK_LABELS.get(vmid)
+    if network is None:
+        return f"VM{vmid} - {status_text}"
+    return f"VM{vmid} - {network} - {status_text}"
+
+
 def format_uptime(seconds: int | None) -> str:
     """Render an uptime in compact ``3d 12h`` / ``14m`` form."""
     if seconds is None or seconds < 0:
