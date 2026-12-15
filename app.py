@@ -82,6 +82,10 @@ def log_startup_diagnostics(settings: Settings) -> None:
     else:
         logger.info("Database path configured")
     logger.info("Reminder scheduler: enabled")
+    logger.info(
+        "VM Control proxy sync: %s",
+        "enabled" if settings.proxy_sync_configured() else "disabled",
+    )
     logger.info("Authorized Telegram users: %d", len(settings.allowed_user_ids))
     logger.info("Storage status helper: %s", settings.storage_status_helper)
     if settings.vm_feature_enabled:
@@ -106,11 +110,14 @@ async def initialize_runtime(services: ServiceContainer, bot: Bot) -> ReminderSc
     """Open the database, ensure reminder defaults, and start the scheduler."""
     await services.database.initialize()
     await services.expiration.ensure_global_rules()
+    # The scheduler runs its first tick immediately, before its first wait.
+    # Its prepare hook performs both the startup pull and subsequent pulls.
     deliver = build_deliver(bot, services.reminders, services.expiration)
     scheduler = ReminderScheduler(
         reminder_service=services.reminders,
         interval_seconds=services.settings.reminder_check_interval_seconds,
         deliver=deliver,
+        prepare=services.proxy_sync.pull,
     )
     services.scheduler = scheduler
     await scheduler.start()

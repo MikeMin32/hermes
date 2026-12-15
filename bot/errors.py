@@ -45,6 +45,10 @@ INVALID_VALUE = f"{SYMBOL_UNAVAILABLE} Invalid value."
 
 RECORD_UNAVAILABLE = f"{SYMBOL_UNAVAILABLE} That record is not available."
 
+SYNC_FAILED = (
+    f"{SYMBOL_UNAVAILABLE} Could not update VM Control. The renewal was not saved."
+)
+
 
 def vm_not_found(vmid: int) -> str:
     return (

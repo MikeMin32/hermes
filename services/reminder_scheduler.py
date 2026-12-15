@@ -17,6 +17,7 @@ from services.reminder_service import DueDigest, ReminderService
 logger = logging.getLogger(__name__)
 
 DeliverFn = Callable[[DueDigest], Awaitable[None]]
+PrepareFn = Callable[[], Awaitable[None]]
 
 
 class ReminderScheduler:
@@ -26,10 +27,12 @@ class ReminderScheduler:
         reminder_service: ReminderService,
         interval_seconds: float,
         deliver: DeliverFn,
+        prepare: PrepareFn | None = None,
     ) -> None:
         self._reminders = reminder_service
         self._interval = max(float(MIN_REMINDER_CHECK_INTERVAL_SECONDS), float(interval_seconds))
         self._deliver = deliver
+        self._prepare = prepare
         self._task: asyncio.Task | None = None
         self._stopped = asyncio.Event()
 
@@ -69,6 +72,11 @@ class ReminderScheduler:
             raise
 
     async def tick(self) -> None:
+        if self._prepare is not None:
+            try:
+                await self._prepare()
+            except Exception:
+                logger.error("Scheduled proxy sync failed")
         digests = await self._reminders.collect_due_digests()
         for digest in digests:
             try:

@@ -94,6 +94,8 @@ class ReminderService:
         return item.reminder_mode != ReminderMode.NONE
 
     def is_in_reminder_window(self, item: ExpirationItem, today: date | None = None) -> bool:
+        if item.expiration_date is None:
+            return False
         day = today or self.today()
         return days_until(item.expiration_date, day) <= self._settings.reminder_start_days_before
 
@@ -111,7 +113,7 @@ class ReminderService:
 
         eligible: list[DigestEntry] = []
         for item in await self._items.list_active_for_reminders():
-            if item.status != ItemStatus.ACTIVE:
+            if item.status != ItemStatus.ACTIVE or item.expiration_date is None:
                 continue
             if not self.reminders_enabled(item):
                 continue

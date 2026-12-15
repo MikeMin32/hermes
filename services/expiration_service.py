@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -19,6 +20,7 @@ from models.expiration import (
     RenewalUnit,
     TypeCount,
     UrgencyBucket,
+    safe_proxy_name,
 )
 from repositories.expiration_repository import ExpirationRepository
 from repositories.reminder_repository import ReminderRepository
@@ -36,6 +38,7 @@ from utils.sensitive import SensitiveInputError, reject_sensitive_input
 logger = logging.getLogger(__name__)
 
 _LIKE_ESCAPE_RE = re.compile(r"([%_\\])")
+PublishRenewal = Callable[[str, date], Awaitable[None]]
 
 
 class ExpirationServiceError(RuntimeError):
@@ -62,12 +65,20 @@ class ExpirationService:
         settings: Settings,
         items: ExpirationRepository,
         reminders: ReminderRepository,
+        renewal_publisher: PublishRenewal | None = None,
+        name_publisher: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
         self._items = items
         self._reminders = reminders
+        self._name_publisher = name_publisher
+        self._renewal_publisher = renewal_publisher
         self._locks: dict[int, asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
+
+    def bind_renewal_publisher(self, publisher: PublishRenewal | None) -> None:
+        """Install the VM Control writer used before a linked renewal is stored."""
+        self._renewal_publisher = publisher
 
     async def _lock_for(self, item_id: int) -> asyncio.Lock:
         async with self._locks_guard:
@@ -133,6 +144,8 @@ class ExpirationService:
             raise ExpirationServiceFault(ExpirationErrorCategory.INTERNAL) from exc
 
     def urgency_bucket(self, item: ExpirationItem) -> UrgencyBucket:
+        if item.expiration_date is None:
+            return UrgencyBucket.LATER
         delta = days_until(item.expiration_date, self.today())
         if delta < 0:
             return UrgencyBucket.EXPIRED
@@ -266,12 +279,27 @@ class ExpirationService:
                 raise ExpirationServiceFault(ExpirationErrorCategory.NOT_FOUND, "not_found")
             updates: dict = {}
             if field == "display_name":
-                updates["display_name"] = self.validate_display_name(str(value))
+                name = self.validate_display_name(str(value))
+                if item.external_source == "vm-control":
+                    if not safe_proxy_name(name):
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.VALIDATION, "invalid_proxy_name"
+                        )
+                    try:
+                        if not self._name_publisher or not item.external_id:
+                            raise ValueError("No publisher")
+                        await self._name_publisher(item.external_id, name)
+                    except Exception as exc:
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.INTERNAL, "proxy_save_failed"
+                        ) from exc
+                updates["display_name"] = name
             elif field == "expiration_date":
-                if isinstance(value, date):
-                    updates["expiration_date"] = value
-                else:
-                    updates["expiration_date"] = self.parse_date(str(value))
+                new_date = value if isinstance(value, date) else self.parse_date(str(value))
+                await self._push_linked_date(item, new_date)
+                updates["expiration_date"] = new_date
+                if item.external_source == "vm-control" and item.expiration_date is None:
+                    updates["status"] = ItemStatus.ACTIVE
             elif field == "notes":
                 updates["notes"] = self.validate_notes(None if value is None else str(value))
             elif field == "reminder_mode":
@@ -379,7 +407,10 @@ class ExpirationService:
         custom_date: date | None = None,
     ) -> date:
         today = self.today()
-        base = item.expiration_date if item.expiration_date >= today else today
+        if item.expiration_date is None or item.expiration_date < today:
+            base = today
+        else:
+            base = item.expiration_date
         if mode == "saved":
             unit = item.renewal_period_unit
             value = item.renewal_period_value or 0
@@ -419,6 +450,7 @@ class ExpirationService:
         async with lock:
             item = await self.get(item_id)
             old_expiration = item.expiration_date
+            await self._push_linked_date(item, new_expiration)
             try:
                 updated = await self._items.update_fields(
                     item_id,
@@ -428,7 +460,8 @@ class ExpirationService:
                 )
                 if updated is None:
                     raise ExpirationServiceFault(ExpirationErrorCategory.NOT_FOUND, "not_found")
-                await self._reminders.clear_for_expiration_cycle(item_id, old_expiration)
+                if old_expiration is not None:
+                    await self._reminders.clear_for_expiration_cycle(item_id, old_expiration)
                 await self._items.write_audit(
                     user_id=user_id,
                     action_type="record_renewed",
@@ -436,7 +469,10 @@ class ExpirationService:
                     record_type=item.item_type.value,
                     result_category="success",
                     changed_fields=("expiration_date",),
-                    metadata={"from": old_expiration.isoformat(), "to": new_expiration.isoformat()},
+                    metadata={
+                        "from": old_expiration.isoformat() if old_expiration else None,
+                        "to": new_expiration.isoformat(),
+                    },
                 )
                 return updated
             except ExpirationServiceFault:
@@ -547,7 +583,22 @@ class ExpirationService:
             return f"{value} year" if value == 1 else f"{value} years"
         return "—"
 
+    async def _push_linked_date(self, item: ExpirationItem, new_expiration: date) -> None:
+        """Write a VM Control-linked date remotely before any local save."""
+        if not item.external_source or not item.external_id:
+            return
+        publisher = self._renewal_publisher
+        if publisher is None:
+            raise ExpirationServiceFault(ExpirationErrorCategory.INTERNAL, "sync_failed")
+        try:
+            await publisher(item.external_id, new_expiration)
+        except Exception as exc:
+            logger.error("VM Control renewal update failed: %s", type(exc).__name__)
+            raise ExpirationServiceFault(ExpirationErrorCategory.INTERNAL, "sync_failed") from exc
+
     def remaining_label(self, item: ExpirationItem) -> str:
+        if item.expiration_date is None:
+            return "no date"
         delta = days_until(item.expiration_date, self.today())
         if delta < 0:
             overdue = abs(delta)

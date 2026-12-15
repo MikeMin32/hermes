@@ -105,6 +105,7 @@ def test_load_settings_requires_allowlist(tmp_path: Path, monkeypatch: pytest.Mo
                 "EXPIRING_",
                 "REMINDER_",
                 "EXPIRATION_",
+                "VM_CONTROL_",
             )
         ):
             monkeypatch.delenv(key, raising=False)
@@ -138,6 +139,7 @@ def test_load_settings_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
                 "EXPIRING_",
                 "REMINDER_",
                 "EXPIRATION_",
+                "VM_CONTROL_",
             )
         ):
             monkeypatch.delenv(key, raising=False)

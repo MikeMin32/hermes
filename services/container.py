@@ -22,6 +22,8 @@ from services.reminder_scheduler import ReminderScheduler
 from services.reminder_service import ReminderService
 from services.server_status import ServerStatusService
 from services.vm_control import VmControlService
+from services.vm_control_proxy_client import VmControlProxyClient
+from services.vm_control_proxy_sync import VmControlProxySync
 
 
 @dataclass(slots=True)
@@ -42,6 +44,7 @@ class ServiceContainer:
     reminders: ReminderService
     expiration_pending: ExpirationPendingStore
     nav_sessions: NavigationSessionStore
+    proxy_sync: VmControlProxySync
     scheduler: ReminderScheduler | None = None
 
 
@@ -50,7 +53,21 @@ def build_services(settings: Settings) -> ServiceContainer:
     database = Database(settings.database_path)
     expiration_repo = ExpirationRepository(database)
     reminder_repo = ReminderRepository(database)
-    expiration = ExpirationService(settings, expiration_repo, reminder_repo)
+    secret = settings.vm_control_token
+    token = secret.get_secret_value() if secret is not None else ""
+    client = (
+        VmControlProxyClient(settings.vm_control_url, token)
+        if settings.vm_control_url and token
+        else None
+    )
+    proxy_sync = VmControlProxySync(expiration_repo, client)
+    expiration = ExpirationService(
+        settings,
+        expiration_repo,
+        reminder_repo,
+        renewal_publisher=proxy_sync.publish_renewal,
+        name_publisher=proxy_sync.publish_name,
+    )
     reminders = ReminderService(settings, expiration, expiration_repo, reminder_repo)
 
     if settings.vm_feature_enabled:
@@ -86,5 +103,6 @@ def build_services(settings: Settings) -> ServiceContainer:
         reminders=reminders,
         expiration_pending=ExpirationPendingStore(ttl_seconds=settings.pending_action_ttl_seconds),
         nav_sessions=NavigationSessionStore(),
+        proxy_sync=proxy_sync,
         scheduler=None,
     )

@@ -45,6 +45,7 @@ def _clear_hermes_env(monkeypatch: pytest.MonkeyPatch) -> None:
                 "EXPIRING_",
                 "REMINDER_",
                 "EXPIRATION_",
+                "VM_CONTROL_",
             )
         ):
             monkeypatch.delenv(key, raising=False)

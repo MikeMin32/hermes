@@ -28,12 +28,32 @@ def _parse_dt(raw: str | None) -> datetime | None:
     return datetime.fromisoformat(text.replace(" ", "T"))
 
 
+def _expiration_date(raw: object) -> date | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    return date.fromisoformat(text)
+
+
+def _optional_text(row: Any, key: str) -> str | None:
+    try:
+        value = row[key]
+    except (KeyError, IndexError):
+        return None
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def _row_to_item(row: Any) -> ExpirationItem:
     return ExpirationItem(
         id=int(row["id"]),
         item_type=ItemType(row["item_type"]),
         display_name=str(row["display_name"]),
-        expiration_date=date.fromisoformat(str(row["expiration_date"])),
+        expiration_date=_expiration_date(row["expiration_date"]),
         renewal_period_value=(
             int(row["renewal_period_value"]) if row["renewal_period_value"] is not None else None
         ),
@@ -45,6 +65,8 @@ def _row_to_item(row: Any) -> ExpirationItem:
         created_at=_parse_dt(row["created_at"]) or datetime.utcnow(),
         updated_at=_parse_dt(row["updated_at"]) or datetime.utcnow(),
         archived_at=_parse_dt(row["archived_at"]),
+        external_source=_optional_text(row, "external_source"),
+        external_id=_optional_text(row, "external_id"),
     )
 
 
@@ -57,12 +79,15 @@ class ExpirationRepository:
         *,
         item_type: ItemType,
         display_name: str,
-        expiration_date: date,
+        expiration_date: date | None,
         renewal_period_value: int | None,
         renewal_period_unit: RenewalUnit,
         reminder_mode: ReminderMode,
         notes: str | None,
         created_by: int,
+        status: ItemStatus = ItemStatus.ACTIVE,
+        external_source: str | None = None,
+        external_id: str | None = None,
     ) -> ExpirationItem:
         cursor = await self._db.execute(
             """
@@ -70,19 +95,22 @@ class ExpirationRepository:
                 item_type, display_name, expiration_date,
                 renewal_period_value, renewal_period_unit,
                 status, reminder_mode, notes, created_by,
-                created_at, updated_at, archived_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), NULL)
+                created_at, updated_at, archived_at,
+                external_source, external_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), NULL, ?, ?)
             """,
             (
                 item_type.value,
                 display_name,
-                format_date_iso(expiration_date),
+                format_date_iso(expiration_date) if expiration_date is not None else None,
                 renewal_period_value,
                 renewal_period_unit.value,
-                ItemStatus.ACTIVE.value,
+                status.value,
                 reminder_mode.value,
                 notes,
                 created_by,
+                external_source,
+                external_id,
             ),
         )
         await self._db.commit()
@@ -97,6 +125,27 @@ class ExpirationRepository:
             (item_id,),
         )
         return _row_to_item(row) if row else None
+
+    async def get_by_external(self, source: str, external_id: str) -> ExpirationItem | None:
+        row = await self._db.fetchone(
+            """
+            SELECT * FROM expiration_items
+            WHERE external_source = ? AND external_id = ?
+            """,
+            (source, external_id),
+        )
+        return _row_to_item(row) if row else None
+
+    async def list_by_external_source(self, source: str) -> list[ExpirationItem]:
+        rows = await self._db.fetchall(
+            """
+            SELECT * FROM expiration_items
+            WHERE external_source = ?
+            ORDER BY id ASC
+            """,
+            (source,),
+        )
+        return [_row_to_item(row) for row in rows]
 
     async def count_by_type(self, *, include_archived: bool = False) -> list[TypeCount]:
         if include_archived:
@@ -172,6 +221,7 @@ class ExpirationRepository:
             f"""
             SELECT * FROM expiration_items
             WHERE status = ?
+              AND expiration_date IS NOT NULL
               AND expiration_date <= ?
               {type_clause}
             ORDER BY
@@ -201,6 +251,7 @@ class ExpirationRepository:
             f"""
             SELECT COUNT(*) AS cnt FROM expiration_items
             WHERE status = ?
+              AND expiration_date IS NOT NULL
               AND expiration_date <= ?
               {type_clause}
             """,
@@ -287,6 +338,7 @@ class ExpirationRepository:
             """
             SELECT * FROM expiration_items
             WHERE status = ?
+              AND expiration_date IS NOT NULL
             ORDER BY id ASC
             """,
             (ItemStatus.ACTIVE.value,),
