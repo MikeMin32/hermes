@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
+
+
+def safe_proxy_name(value: object) -> bool:
+    """Only a deliberately shared label, never connection details or a UUID."""
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and len(value) <= 48
+        and all(c.isalnum() or c in " _()-" for c in value)
+        and not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}", value.strip())
+    )
 
 
 class ItemType(StrEnum):
@@ -117,6 +129,16 @@ class ExpirationItem:
     archived_at: datetime | None = None
     external_source: str | None = None
     external_id: str | None = None
+
+    @property
+    def telegram_name(self) -> str:
+        """Keep old address-bearing labels out of Telegram even if a pull fails."""
+        if self.external_source != "vm-control":
+            return self.display_name
+        if self.display_name != "Proxy" and safe_proxy_name(self.display_name):
+            return self.display_name
+        # A local registry number distinguishes proxies with no current VM.
+        return f"Proxy #{self.id}"
 
 
 @dataclass(slots=True, frozen=True)

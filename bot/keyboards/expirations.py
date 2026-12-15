@@ -67,7 +67,7 @@ def type_list_keyboard(
     builder = InlineKeyboardBuilder()
     for item in items:
         builder.button(
-            text=item.display_name[:40],
+            text=item.telegram_name[:40],
             callback_data=ExpItemCallback(item_id=item.id, action=ExpItemAction.DETAILS),
         )
     nav: list = []
@@ -125,7 +125,7 @@ def soon_list_keyboard(
     builder = InlineKeyboardBuilder()
     for item in items:
         builder.button(
-            text=item.display_name[:40],
+            text=item.telegram_name[:40],
             callback_data=ExpItemCallback(item_id=item.id, action=ExpItemAction.DETAILS),
         )
     nav = []
@@ -146,6 +146,19 @@ def soon_list_keyboard(
 
 def record_details_keyboard(item: ExpirationItem) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
+    if item.external_source == "vm-control":
+        for label, action in (
+            ("✏️ Name", ExpItemAction.EDIT_NAME),
+            ("📅 Date", ExpItemAction.EDIT_DATE),
+            ("✅ Renew", ExpItemAction.RENEW),
+            ("⏰ Reminders", ExpItemAction.REMINDERS),
+        ):
+            builder.button(
+                text=label, callback_data=ExpItemCallback(item_id=item.id, action=action)
+            )
+        builder.button(text="↩️ Back", callback_data=ExpMenuCallback(menu=ExpMenu.BY_TYPE))
+        builder.adjust(2, 2, 1)
+        return builder.as_markup()
     builder.button(
         text="✏️ Edit",
         callback_data=ExpItemCallback(item_id=item.id, action=ExpItemAction.EDIT_NAME),
@@ -315,7 +328,7 @@ def search_results_keyboard(
     builder = InlineKeyboardBuilder()
     for item in items:
         builder.button(
-            text=f"{item.item_type.icon} {item.display_name[:36]}",
+            text=f"{item.item_type.icon} {item.telegram_name[:36]}",
             callback_data=ExpItemCallback(item_id=item.id, action=ExpItemAction.DETAILS),
         )
     nav = []

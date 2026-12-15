@@ -19,6 +19,7 @@ from models.expiration import (
     ItemType,
     ReminderMode,
     RenewalUnit,
+    safe_proxy_name,
 )
 from repositories.expiration_repository import ExpirationRepository
 from services.vm_control_proxy_client import VmControlProxyClient, VmControlProxyError
@@ -67,7 +68,9 @@ class VmControlProxySync:
                 complete = False
                 logger.error("VM Control proxy list contained an invalid item")
                 continue
-            parsed.append(item)
+            # Older VM Control versions also return inactive rows.
+            if item["active"]:
+                parsed.append(item)
 
         for proxy in parsed:
             try:
@@ -80,6 +83,29 @@ class VmControlProxySync:
             return
         await self._archive_missing({str(proxy["id"]) for proxy in parsed})
 
+    @property
+    def configured(self) -> bool:
+        return self._client is not None
+
+    async def create_draft(
+        self, external_id: str, name: str, expires: date, user_id: int
+    ) -> ExpirationItem:
+        client = self._client
+        if client is None or not _UUID_RE.fullmatch(external_id) or not safe_proxy_name(name):
+            raise VmControlProxyError(None)
+        async with self._sync_lock:
+            await client.create_draft(external_id, name, expires.isoformat())
+            return await self._upsert({
+                "id": external_id, "name": name, "vmid": None, "expiration_date": expires,
+            }, created_by=user_id)
+
+    async def publish_name(self, external_id: str, name: str) -> None:
+        client = self._client
+        if client is None or not _UUID_RE.fullmatch(external_id) or not safe_proxy_name(name):
+            raise VmControlProxyError(None)
+        async with self._sync_lock:
+            await client.patch_name(external_id, name)
+
     async def publish_renewal(self, external_id: str, new_expiration: date) -> None:
         """PATCH VM Control. Raises when the remote date was not saved."""
         client = self._client
@@ -88,7 +114,9 @@ class VmControlProxySync:
         async with self._sync_lock:
             await client.patch_renewal(external_id, new_expiration.isoformat())
 
-    async def _upsert(self, proxy: dict[str, Any]) -> ExpirationItem:
+    async def _upsert(
+        self, proxy: dict[str, Any], *, created_by: int = _SYSTEM_USER_ID
+    ) -> ExpirationItem:
         external_id = str(proxy["id"])
         name = _display_name(proxy)
         expires = proxy["expiration_date"]
@@ -104,7 +132,7 @@ class VmControlProxySync:
                     renewal_period_unit=RenewalUnit.NONE,
                     reminder_mode=ReminderMode.GLOBAL,
                     notes=None,
-                    created_by=_SYSTEM_USER_ID,
+                    created_by=created_by,
                     status=desired_status,
                     external_source=EXTERNAL_SOURCE,
                     external_id=external_id,
@@ -157,6 +185,17 @@ def _parse_proxy(raw: dict[str, Any]) -> dict[str, Any] | None:
     proxy_id = raw.get("id")
     if not isinstance(proxy_id, str) or not _UUID_RE.fullmatch(proxy_id):
         return None
+    draft = raw.get("draft") is True
+    if draft:
+        if not safe_proxy_name(raw.get("reminderName")):
+            return None
+    else:
+        if raw.get("availability") not in ("ASSIGNED", "AVAILABLE", "RETIRED"):
+            return None
+        if raw.get("billingStatus") not in (
+            "ACTIVE", "CANCELLED", "CANCELLATION_PENDING", "UNKNOWN"
+        ):
+            return None
     if "renewalDate" not in raw:
         return None
     renewal = raw.get("renewalDate")
@@ -169,27 +208,24 @@ def _parse_proxy(raw: dict[str, Any]) -> dict[str, Any] | None:
             return None
     else:
         return None
+    # Use only numeric VMID or a dedicated shared label. Never build Telegram labels
+    # from free-form API fields such as addresses, provider or server names.
+    assignment = raw.get("assignment")
+    vmid = assignment.get("vmid") if isinstance(assignment, dict) else None
     return {
         "id": proxy_id,
-        "ip": raw.get("ip"),
-        "provider": raw.get("provider"),
-        "assignment": raw.get("assignment") if isinstance(raw.get("assignment"), dict) else None,
+        "vmid": vmid if type(vmid) is int and 0 < vmid <= 2_147_483_647 else None,
+        "active": draft or (
+            raw["availability"] != "RETIRED" and raw["billingStatus"] == "ACTIVE"
+        ),
+        "name": raw.get("reminderName"),
         "expiration_date": expires,
     }
 
 
 def _display_name(proxy: dict[str, Any]) -> str:
-    ip = str(proxy.get("ip") or "").strip()
-    provider = str(proxy.get("provider") or "").strip()
-    parts = [part for part in (ip, provider) if part]
-    assignment = proxy.get("assignment")
-    if isinstance(assignment, dict) and assignment.get("vmid") is not None:
-        server = str(assignment.get("serverName") or "").strip()
-        vm = f"VM {assignment['vmid']}"
-        if server:
-            vm = f"{vm}/{server}"
-        parts.append(vm)
-    name = " · ".join(parts) if parts else "Proxy"
-    if len(name) <= 80:
-        return name
-    return name[:77] + "..."
+    if safe_proxy_name(proxy.get("name")):
+        return str(proxy["name"])
+    if proxy["vmid"] is not None:
+        return f"VM {proxy['vmid']}"
+    return "Proxy"

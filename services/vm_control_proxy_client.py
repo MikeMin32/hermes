@@ -69,6 +69,36 @@ class VmControlProxyClient:
             raise VmControlProxyError(status)
         return parsed
 
+    async def create_draft(self, proxy_id: str, name: str, renewal_date: str) -> None:
+        expected = {"id": proxy_id, "reminderName": name, "renewalDate": renewal_date}
+        status, payload = await self._send(
+            "POST", "/api/integrations/hermes/proxies", json.dumps(expected).encode()
+        )
+        if status != 201:
+            raise VmControlProxyError(status)
+        saved = _json_body(payload)
+        if (
+            not isinstance(saved, dict)
+            or saved.get("draft") is not True
+            or any(saved.get(k) != v for k, v in expected.items())
+        ):
+            raise VmControlProxyError(status)
+
+    async def patch_name(self, proxy_id: str, name: str) -> None:
+        status, payload = await self._send(
+            "PATCH", f"/api/integrations/hermes/proxies/{proxy_id}",
+            json.dumps({"reminderName": name}).encode(),
+        )
+        if status != 200:
+            raise VmControlProxyError(status)
+        saved = _json_body(payload)
+        if (
+            not isinstance(saved, dict)
+            or saved.get("id") != proxy_id
+            or saved.get("reminderName") != name
+        ):
+            raise VmControlProxyError(status)
+
     async def patch_renewal(self, proxy_id: str, renewal_date: str | None) -> None:
         body = json.dumps({"renewalDate": renewal_date}).encode()
         status, payload = await self._send(

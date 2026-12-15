@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
+from uuid import uuid4
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -73,13 +74,21 @@ from bot.views.expirations import (
     render_type_list,
     render_types_menu,
 )
-from models.expiration import ItemType, ReminderMode, RenewalUnit
+from models.expiration import ItemType, ReminderMode, RenewalUnit, safe_proxy_name
 from services.container import ServiceContainer
 from services.expiration_pending import ExpPendingKind, ExpPendingOutcome
 from services.expiration_service import ExpirationErrorCategory, ExpirationServiceFault
 from utils.logging import log_action
 
 logger = logging.getLogger(__name__)
+
+_PROXY_NAME = (
+    "Send a short proxy label to share with VM Control. Use up to 48 letters, numbers, "
+    "spaces, underscores, hyphens or parentheses. Do not send an IP address or credentials."
+)
+_PROXY_FAILED = (
+    "VM Control did not confirm the change. Check the proxy list before trying again."
+)
 
 _RENEWAL_CODES: dict[str, tuple[int | None, RenewalUnit]] = {
     "none": (None, RenewalUnit.NONE),
@@ -100,6 +109,8 @@ def _user_error(fault: ExpirationServiceFault) -> str:
         "sensitive": errors.INVALID_VALUE,
         "not_found": errors.RECORD_UNAVAILABLE,
         "sync_failed": errors.SYNC_FAILED,
+        "invalid_proxy_name": _PROXY_NAME,
+        "proxy_save_failed": _PROXY_FAILED,
     }
     if fault.category == ExpirationErrorCategory.NOT_FOUND:
         return errors.RECORD_UNAVAILABLE
@@ -462,6 +473,28 @@ async def handle_confirm(
 
     if action.kind == ExpPendingKind.CREATE:
         payload = action.payload
+        if payload.get("draft_id"):
+            try:
+                item = await services.proxy_sync.create_draft(
+                    payload["draft_id"], payload["display_name"],
+                    date.fromisoformat(payload["expiration_date"]), user.id,
+                )
+            except Exception:
+                await edit_callback_message(callback, _PROXY_FAILED, back_to_expirations_keyboard())
+                return
+            await state.clear()
+            await edit_callback_message(
+                callback,
+                "Draft saved. Complete it in VM Control → Proxies.\n\n"
+                + render_record_details(item, services.expiration),
+                record_details_keyboard(item),
+            )
+            return
+        if payload.get("item_type") == ItemType.PROXY.value and services.proxy_sync.configured:
+            await edit_callback_message(
+                callback, errors.ACTION_EXPIRED, expirations_menu_keyboard()
+            )
+            return
         try:
             item = await services.expiration.create_record(
                 user_id=user.id,
@@ -566,11 +599,17 @@ async def start_add_type(
     callback: CallbackQuery,
     callback_data: ExpAddTypeCallback,
     state: FSMContext,
+    services: ServiceContainer,
 ) -> None:
     await acknowledge(callback)
+    await state.clear()
     await state.set_state(ExpirationStates.add_name)
     await state.update_data(item_type=callback_data.item_type.value)
-    await edit_callback_message(callback, render_add_prompt_name(), back_to_expirations_keyboard())
+    shared = callback_data.item_type is ItemType.PROXY and services.proxy_sync.configured
+    await edit_callback_message(
+        callback, _PROXY_NAME if shared else render_add_prompt_name(),
+        back_to_expirations_keyboard(),
+    )
 
 
 async def add_name_message(message: Message, state: FSMContext, services: ServiceContainer) -> None:
@@ -578,6 +617,13 @@ async def add_name_message(message: Message, state: FSMContext, services: Servic
         name = services.expiration.validate_display_name(message.text or "")
     except ExpirationServiceFault as fault:
         await safe_send(message, _user_error(fault), back_to_expirations_keyboard())
+        return
+    data = await state.get_data()
+    if (
+        services.proxy_sync.configured and data.get("item_type") == ItemType.PROXY.value
+        and not safe_proxy_name(name)
+    ):
+        await safe_send(message, _PROXY_NAME, back_to_expirations_keyboard())
         return
     await state.update_data(display_name=name)
     await state.set_state(ExpirationStates.add_date)
@@ -592,6 +638,24 @@ async def add_date_message(message: Message, state: FSMContext, services: Servic
         return
     await state.update_data(expiration_date=parsed.isoformat())
     await state.set_state(None)
+    data = await state.get_data()
+    if services.proxy_sync.configured and data.get("item_type") == ItemType.PROXY.value:
+        name = data.get("display_name")
+        if message.from_user is None or not safe_proxy_name(name):
+            await state.clear()
+            return
+        pending = services.expiration_pending.create(
+            user_id=message.from_user.id, kind=ExpPendingKind.CREATE,
+            payload={"draft_id": str(uuid4()), "display_name": name,
+                     "expiration_date": parsed.isoformat(), "item_type": ItemType.PROXY.value},
+        )
+        await safe_send(
+            message,
+            f"Create a draft in VM Control?\n\n{name} · {parsed.isoformat()}\n"
+            "Add connection details privately in VM Control. Global reminders will apply.",
+            create_confirm_keyboard(pending.action_id),
+        )
+        return
     await safe_send(message, "Choose a renewal period.", renewal_pick_keyboard())
 
 

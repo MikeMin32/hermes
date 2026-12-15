@@ -48,13 +48,13 @@ def render_type_list(
         symbol = _status_symbol(item, today)
         remaining = service.remaining_label(item)
         if item.expiration_date is None:
-            lines.append(f"{symbol} {escape(item.display_name)} — no renewal date")
+            lines.append(f"{symbol} {escape(item.telegram_name)} — no renewal date")
         elif item.expiration_date < today:
             overdue = remaining.replace(" overdue", " ago") if "overdue" in remaining else remaining
-            lines.append(f"{symbol} {escape(item.display_name)} — expired {escape(overdue)}")
+            lines.append(f"{symbol} {escape(item.telegram_name)} — expired {escape(overdue)}")
         else:
             expires = format_date_display(item.expiration_date)
-            lines.append(f"{symbol} {escape(item.display_name)} — expires {escape(expires)}")
+            lines.append(f"{symbol} {escape(item.telegram_name)} — expires {escape(expires)}")
     return "\n".join(lines)
 
 
@@ -117,11 +117,11 @@ def render_expiring_soon_list(
         for item in group:
             label = service.remaining_label(item)
             if bucket == UrgencyBucket.EXPIRED:
-                lines.append(f"{escape(item.display_name)} — {escape(label)}")
+                lines.append(f"{escape(item.telegram_name)} — {escape(label)}")
             elif bucket == UrgencyBucket.TODAY:
-                lines.append(f"{escape(item.display_name)} — expires today")
+                lines.append(f"{escape(item.telegram_name)} — expires today")
             else:
-                lines.append(f"{escape(item.display_name)} — {escape(label)}")
+                lines.append(f"{escape(item.telegram_name)} — {escape(label)}")
         lines.append("")
     return "\n".join(lines).rstrip()
 
@@ -141,7 +141,7 @@ def render_record_details(item: ExpirationItem, service: ExpirationService) -> s
         else format_date_display(item.expiration_date)
     )
     lines = [
-        f"{item.item_type.icon} <b>{escape(item.display_name)}</b>",
+        f"{item.item_type.icon} <b>{escape(item.telegram_name)}</b>",
         "",
         f"Type: {escape(item.item_type.label)}",
         f"Expires: {escape(expires)}",
@@ -178,7 +178,7 @@ def render_create_preview(
 
 def render_renew_confirm(item: ExpirationItem, new_date: date) -> str:
     return (
-        f"Renew {escape(item.display_name)}?\n\n"
+        f"Renew {escape(item.telegram_name)}?\n\n"
         f"Current expiration: {escape(_expiration_text(item))}\n"
         f"New expiration: {escape(format_date_display(new_date))}"
     )
@@ -186,7 +186,7 @@ def render_renew_confirm(item: ExpirationItem, new_date: date) -> str:
 
 def render_archive_confirm(item: ExpirationItem) -> str:
     return (
-        f"Archive {escape(item.display_name)}?\n\n"
+        f"Archive {escape(item.telegram_name)}?\n\n"
         "Archived records leave active lists. This confirmation expires shortly."
     )
 
@@ -218,7 +218,7 @@ def render_search_results(items: Sequence[ExpirationItem], service: ExpirationSe
     for item in items:
         symbol = _status_symbol(item, service.today())
         lines.append(
-            f"{symbol} {item.item_type.icon} {escape(item.display_name)} — "
+            f"{symbol} {item.item_type.icon} {escape(item.telegram_name)} — "
             f"{escape(service.remaining_label(item))}"
         )
     return "\n".join(lines)
@@ -277,7 +277,7 @@ def render_reminder_digest_parts(
         short_date = when.strftime("%d %b") if when is not None else "—"
         lines.append(
             f"{symbol} {entry.item.item_type.icon} "
-            f"{escape(entry.item.item_type.label)} — {escape(entry.item.display_name)}\n"
+            f"{escape(entry.item.item_type.label)} — {escape(entry.item.telegram_name)}\n"
             f"{escape(status)} · {escape(short_date)}"
         )
 
@@ -332,20 +332,20 @@ def render_reminder_message(item: ExpirationItem, service: ExpirationService) ->
         return (
             f"{SYMBOL_UNAVAILABLE} <b>Expiration reminder</b>\n\n"
             f"Type: {escape(item.item_type.label)}\n"
-            f"Name: {escape(item.display_name)}\n"
+            f"Name: {escape(item.telegram_name)}\n"
             "Expires: No renewal date"
         )
     if item.expiration_date < today:
         return (
             "🔴 <b>Expired record</b>\n\n"
             f"Type: {escape(item.item_type.label)}\n"
-            f"Name: {escape(item.display_name)}\n"
+            f"Name: {escape(item.telegram_name)}\n"
             f"Expired: {escape(service.remaining_label(item).replace(' overdue', ' ago'))}"
         )
     return (
         f"{SYMBOL_UNAVAILABLE} <b>Expiration reminder</b>\n\n"
         f"Type: {escape(item.item_type.label)}\n"
-        f"Name: {escape(item.display_name)}\n"
+        f"Name: {escape(item.telegram_name)}\n"
         f"Expires: {escape(_expiration_text(item))}\n"
         f"Remaining: {escape(service.remaining_label(item))}"
     )

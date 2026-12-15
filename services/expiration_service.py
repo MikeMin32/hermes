@@ -20,6 +20,7 @@ from models.expiration import (
     RenewalUnit,
     TypeCount,
     UrgencyBucket,
+    safe_proxy_name,
 )
 from repositories.expiration_repository import ExpirationRepository
 from repositories.reminder_repository import ReminderRepository
@@ -65,10 +66,12 @@ class ExpirationService:
         items: ExpirationRepository,
         reminders: ReminderRepository,
         renewal_publisher: PublishRenewal | None = None,
+        name_publisher: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
         self._items = items
         self._reminders = reminders
+        self._name_publisher = name_publisher
         self._renewal_publisher = renewal_publisher
         self._locks: dict[int, asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
@@ -276,11 +279,27 @@ class ExpirationService:
                 raise ExpirationServiceFault(ExpirationErrorCategory.NOT_FOUND, "not_found")
             updates: dict = {}
             if field == "display_name":
-                updates["display_name"] = self.validate_display_name(str(value))
+                name = self.validate_display_name(str(value))
+                if item.external_source == "vm-control":
+                    if not safe_proxy_name(name):
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.VALIDATION, "invalid_proxy_name"
+                        )
+                    try:
+                        if not self._name_publisher or not item.external_id:
+                            raise ValueError("No publisher")
+                        await self._name_publisher(item.external_id, name)
+                    except Exception as exc:
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.INTERNAL, "proxy_save_failed"
+                        ) from exc
+                updates["display_name"] = name
             elif field == "expiration_date":
                 new_date = value if isinstance(value, date) else self.parse_date(str(value))
                 await self._push_linked_date(item, new_date)
                 updates["expiration_date"] = new_date
+                if item.external_source == "vm-control" and item.expiration_date is None:
+                    updates["status"] = ItemStatus.ACTIVE
             elif field == "notes":
                 updates["notes"] = self.validate_notes(None if value is None else str(value))
             elif field == "reminder_mode":

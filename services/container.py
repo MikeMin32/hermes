@@ -66,6 +66,7 @@ def build_services(settings: Settings) -> ServiceContainer:
         expiration_repo,
         reminder_repo,
         renewal_publisher=proxy_sync.publish_renewal,
+        name_publisher=proxy_sync.publish_name,
     )
     reminders = ReminderService(settings, expiration, expiration_repo, reminder_repo)
 

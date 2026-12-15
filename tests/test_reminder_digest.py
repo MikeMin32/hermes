@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -249,17 +250,19 @@ async def test_utc_boundary_not_local_tz(services, monkeypatch) -> None:
     assert svc_today == date(2026, 8, 8)
 
 
-async def test_digest_split_when_too_large() -> None:
+async def test_digest_split_when_too_large(services) -> None:
     today = date(2026, 8, 8)
-
-    class _Item:
-        def __init__(self, idx: int):
-            self.display_name = f"Very Long Name {idx} " + ("X" * 80)
-            self.expiration_date = today + timedelta(days=idx % 5)
-            self.item_type = ItemType.PROXY
-
+    template = await _item(services, name="Sample", expires=today)
     entries = [
-        DigestEntry(item=_Item(i), days_until=i % 5)  # type: ignore[arg-type]
+        DigestEntry(
+            item=replace(
+                template,
+                id=i + 1,
+                display_name=f"Very Long Name {i} " + ("X" * 80),
+                expiration_date=today + timedelta(days=i % 5),
+            ),
+            days_until=i % 5,
+        )
         for i in range(80)
     ]
     parts = render_reminder_digest_parts(entries, limit=800)
