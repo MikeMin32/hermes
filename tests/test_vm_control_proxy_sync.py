@@ -630,3 +630,53 @@ async def test_add_proxy_from_telegram_creates_one_draft(services, monkeypatch):
     assert len(http.calls) == 1 and http.calls[0][0] == "POST"
     assert "Draft saved" in edited.await_args.args[1]
     assert len(await services.expiration_repo.list_by_external_source(EXTERNAL_SOURCE)) == 1
+
+
+async def test_failed_draft_confirm_retries_the_same_id(services, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+
+    from bot.handlers import expirations as handlers
+
+    http = DraftHttp()
+    services.proxy_sync = _sync(services, http)
+    edited, sent = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(handlers, "acknowledge", AsyncMock())
+    monkeypatch.setattr(handlers, "edit_callback_message", edited)
+    monkeypatch.setattr(handlers, "safe_send", sent)
+    state = FSMContext(
+        storage=MemoryStorage(),
+        key=StorageKey(bot_id=1, chat_id=111, user_id=111),
+    )
+    user = SimpleNamespace(id=111, username="test")
+    callback = SimpleNamespace(from_user=user)
+    await handlers.start_add_type(
+        callback, SimpleNamespace(item_type=ItemType.PROXY), state, services
+    )
+    message = SimpleNamespace(text="VM 44", from_user=user)
+    await handlers.add_name_message(message, state, services)
+    message.text = "2027-04-01"
+    await handlers.add_date_message(message, state, services)
+    first = handlers.ExpConfirmCallback.unpack(
+        sent.await_args.args[2].inline_keyboard[0][0].callback_data
+    )
+    http.fail = "post"
+    await handlers.handle_confirm(callback, first, services, state)
+    repo = services.expiration_repo
+    assert await repo.list_by_external_source(EXTERNAL_SOURCE) == []
+    failed_id = json.loads(http.calls[0][3])["id"]
+    retry = handlers.ExpConfirmCallback.unpack(
+        edited.await_args.args[2].inline_keyboard[0][0].callback_data
+    )
+    http.fail = None
+    await handlers.handle_confirm(callback, retry, services, state)
+    posts = [call for call in http.calls if call[0] == "POST"]
+    assert [json.loads(call[3])["id"] for call in posts] == [failed_id, failed_id]
+    linked = await repo.list_by_external_source(EXTERNAL_SOURCE)
+    assert len(linked) == 1
+    assert linked[0].external_id == failed_id
+    assert linked[0].display_name == "VM 44"

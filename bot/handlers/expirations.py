@@ -480,7 +480,16 @@ async def handle_confirm(
                     date.fromisoformat(payload["expiration_date"]), user.id,
                 )
             except Exception:
-                await edit_callback_message(callback, _PROXY_FAILED, back_to_expirations_keyboard())
+                retry = services.expiration_pending.create(
+                    user_id=user.id,
+                    kind=ExpPendingKind.CREATE,
+                    payload=payload,
+                )
+                await edit_callback_message(
+                    callback,
+                    _PROXY_FAILED,
+                    create_confirm_keyboard(retry.action_id),
+                )
                 return
             await state.clear()
             await edit_callback_message(
