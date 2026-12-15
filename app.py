@@ -110,10 +110,8 @@ async def initialize_runtime(services: ServiceContainer, bot: Bot) -> ReminderSc
     """Open the database, ensure reminder defaults, and start the scheduler."""
     await services.database.initialize()
     await services.expiration.ensure_global_rules()
-    try:
-        await services.proxy_sync.pull()
-    except Exception:
-        logger.error("VM Control proxy sync failed at startup")
+    # The scheduler runs its first tick immediately, before its first wait.
+    # Its prepare hook performs both the startup pull and subsequent pulls.
     deliver = build_deliver(bot, services.reminders, services.expiration)
     scheduler = ReminderScheduler(
         reminder_service=services.reminders,

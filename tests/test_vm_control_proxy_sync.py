@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from datetime import date, timedelta
@@ -43,7 +44,8 @@ class FakeHttp:
         if method == "GET":
             return 200, json.dumps(self.proxies).encode()
         if method == "PATCH":
-            return 200, body or b"{}"
+            saved = {"id": url.rsplit("/", 1)[-1], **json.loads(body or b"{}")}
+            return 200, json.dumps(saved).encode()
         return 404, b""
 
 
@@ -360,3 +362,98 @@ async def test_migration_preserves_existing_rows(tmp_path, monkeypatch) -> None:
             (PROXY_ID,),
         )
     await db.close()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"<html>Login</html>",
+        b"{}",
+        json.dumps({"id": OTHER_ID, "renewalDate": "2026-09-15"}).encode(),
+        json.dumps({"id": PROXY_ID, "renewalDate": "2026-08-12"}).encode(),
+        json.dumps({"id": PROXY_ID}).encode(),
+    ],
+)
+async def test_unconfirmed_200_does_not_change_local_date(services, response) -> None:
+    class Unconfirmed(FakeHttp):
+        def __call__(self, method, url, headers, body):
+            if method == "PATCH":
+                return 200, response
+            return super().__call__(method, url, headers, body)
+
+    http = Unconfirmed()
+    http.proxies = [_proxy()]
+    sync = _sync(services, http)
+    await sync.pull()
+    repo = services.expiration_repo
+    item = await repo.get_by_external(EXTERNAL_SOURCE, PROXY_ID)
+    with pytest.raises(ExpirationServiceFault) as caught:
+        await services.expiration.renew(
+            user_id=111, item_id=item.id, new_expiration=date(2026, 9, 15)
+        )
+    assert caught.value.message_key == "sync_failed"
+    assert (await repo.get_by_id(item.id)).expiration_date == date(2026, 8, 12)
+
+
+async def test_renewal_waits_for_in_flight_snapshot(services, monkeypatch) -> None:
+    http = FakeHttp()
+    http.proxies = [_proxy()]
+    sync = _sync(services, http)
+    await sync.pull()
+    repo = services.expiration_repo
+    item = await repo.get_by_external(EXTERNAL_SOURCE, PROXY_ID)
+    started, resume = asyncio.Event(), asyncio.Event()
+    original = sync._upsert
+
+    async def paused_upsert(proxy):
+        started.set()
+        await asyncio.wait_for(resume.wait(), timeout=3)
+        return await original(proxy)
+
+    monkeypatch.setattr(sync, "_upsert", paused_upsert)
+    publishing = asyncio.Event()
+
+    async def publish(external_id, new_expiration):
+        publishing.set()
+        await sync.publish_renewal(external_id, new_expiration)
+
+    services.expiration.bind_renewal_publisher(publish)
+    snapshot = asyncio.create_task(sync.pull())
+    await asyncio.wait_for(started.wait(), timeout=3)
+    renewal = asyncio.create_task(
+        services.expiration.renew(user_id=111, item_id=item.id, new_expiration=date(2026, 9, 15))
+    )
+    await asyncio.wait_for(publishing.wait(), timeout=3)
+    assert sync._sync_lock.locked()
+    assert not any(call[0] == "PATCH" for call in http.calls)
+    resume.set()
+    await asyncio.gather(snapshot, renewal)
+    assert (await repo.get_by_id(item.id)).expiration_date == date(2026, 9, 15)
+
+
+async def test_runtime_pulls_once_before_first_digest(services, monkeypatch) -> None:
+    from app import initialize_runtime
+
+    order = []
+    collected = asyncio.Event()
+
+    async def pull():
+        order.append("pull")
+
+    async def collect():
+        order.append("digest")
+        collected.set()
+        return []
+
+    async def already_initialized():
+        assert services.database.is_initialized
+
+    monkeypatch.setattr(services.database, "initialize", already_initialized)
+    monkeypatch.setattr(services.proxy_sync, "pull", pull)
+    monkeypatch.setattr(services.reminders, "collect_due_digests", collect)
+    scheduler = await initialize_runtime(services, object())
+    try:
+        await asyncio.wait_for(collected.wait(), timeout=3)
+        assert order == ["pull", "digest"]
+    finally:
+        await scheduler.stop()

@@ -6,6 +6,7 @@ A failed list request does not archive anything.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sqlite3
@@ -40,12 +41,18 @@ class VmControlProxySync:
     ) -> None:
         self._items = items
         self._client = client
+        # An in-flight snapshot must finish applying before a renewal is sent.
+        self._sync_lock = asyncio.Lock()
 
     async def pull(self) -> None:
         """Upsert linked proxies. No-op when VM Control is not configured."""
         client = self._client
         if client is None:
             return
+        async with self._sync_lock:
+            await self._pull_snapshot(client)
+
+    async def _pull_snapshot(self, client: VmControlProxyClient) -> None:
         try:
             raw_rows = await client.list_proxies()
         except Exception:
@@ -78,7 +85,8 @@ class VmControlProxySync:
         client = self._client
         if client is None or not _UUID_RE.fullmatch(external_id):
             raise VmControlProxyError(None)
-        await client.patch_renewal(external_id, new_expiration.isoformat())
+        async with self._sync_lock:
+            await client.patch_renewal(external_id, new_expiration.isoformat())
 
     async def _upsert(self, proxy: dict[str, Any]) -> ExpirationItem:
         external_id = str(proxy["id"])

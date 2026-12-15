@@ -71,12 +71,23 @@ class VmControlProxyClient:
 
     async def patch_renewal(self, proxy_id: str, renewal_date: str | None) -> None:
         body = json.dumps({"renewalDate": renewal_date}).encode()
-        status, _payload = await self._send(
+        status, payload = await self._send(
             "PATCH",
             f"/api/integrations/hermes/proxies/{proxy_id}",
             body,
         )
         if status != 200:
+            raise VmControlProxyError(status)
+
+        # A gateway may serve a login page with HTTP 200. Only accept the
+        # VM Control response for this exact proxy and calendar date.
+        saved = _json_body(payload)
+        if (
+            not isinstance(saved, dict)
+            or saved.get("id") != proxy_id
+            or "renewalDate" not in saved
+            or saved["renewalDate"] != renewal_date
+        ):
             raise VmControlProxyError(status)
 
     async def _send(
