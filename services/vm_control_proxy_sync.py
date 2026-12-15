@@ -1,0 +1,187 @@
+"""Pull VM Control proxies into the expiration registry and push renewals back.
+
+Local registry rows (no external link) are never archived or rewritten.
+A failed list request does not archive anything.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import sqlite3
+from datetime import date, datetime
+from typing import Any
+
+from models.expiration import (
+    ExpirationItem,
+    ItemStatus,
+    ItemType,
+    ReminderMode,
+    RenewalUnit,
+)
+from repositories.expiration_repository import ExpirationRepository
+from services.vm_control_proxy_client import VmControlProxyClient, VmControlProxyError
+
+logger = logging.getLogger(__name__)
+
+EXTERNAL_SOURCE = "vm-control"
+_SYSTEM_USER_ID = 0
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class VmControlProxySync:
+    def __init__(
+        self,
+        items: ExpirationRepository,
+        client: VmControlProxyClient | None,
+    ) -> None:
+        self._items = items
+        self._client = client
+
+    async def pull(self) -> None:
+        """Upsert linked proxies. No-op when VM Control is not configured."""
+        client = self._client
+        if client is None:
+            return
+        try:
+            raw_rows = await client.list_proxies()
+        except Exception:
+            logger.error("VM Control proxy list failed")
+            return
+
+        parsed: list[dict[str, Any]] = []
+        complete = True
+        for raw in raw_rows:
+            item = _parse_proxy(raw)
+            if item is None:
+                complete = False
+                logger.error("VM Control proxy list contained an invalid item")
+                continue
+            parsed.append(item)
+
+        for proxy in parsed:
+            try:
+                await self._upsert(proxy)
+            except Exception:
+                complete = False
+                logger.error("VM Control proxy upsert failed")
+
+        if not complete:
+            return
+        await self._archive_missing({str(proxy["id"]) for proxy in parsed})
+
+    async def publish_renewal(self, external_id: str, new_expiration: date) -> None:
+        """PATCH VM Control. Raises when the remote date was not saved."""
+        client = self._client
+        if client is None or not _UUID_RE.fullmatch(external_id):
+            raise VmControlProxyError(None)
+        await client.patch_renewal(external_id, new_expiration.isoformat())
+
+    async def _upsert(self, proxy: dict[str, Any]) -> ExpirationItem:
+        external_id = str(proxy["id"])
+        name = _display_name(proxy)
+        expires = proxy["expiration_date"]
+        desired_status = ItemStatus.ACTIVE if expires is not None else ItemStatus.PAUSED
+        existing = await self._items.get_by_external(EXTERNAL_SOURCE, external_id)
+        if existing is None:
+            try:
+                return await self._items.create(
+                    item_type=ItemType.PROXY,
+                    display_name=name,
+                    expiration_date=expires,
+                    renewal_period_value=None,
+                    renewal_period_unit=RenewalUnit.NONE,
+                    reminder_mode=ReminderMode.GLOBAL,
+                    notes=None,
+                    created_by=_SYSTEM_USER_ID,
+                    status=desired_status,
+                    external_source=EXTERNAL_SOURCE,
+                    external_id=external_id,
+                )
+            except sqlite3.IntegrityError:
+                existing = await self._items.get_by_external(EXTERNAL_SOURCE, external_id)
+                if existing is None:
+                    raise
+        return await self._update(existing, name, expires, desired_status)
+
+    async def _update(
+        self,
+        item: ExpirationItem,
+        name: str,
+        expires: date | None,
+        desired_status: ItemStatus,
+    ) -> ExpirationItem:
+        if (
+            item.display_name == name
+            and item.expiration_date == expires
+            and item.status == desired_status
+            and item.archived_at is None
+        ):
+            return item
+        updated = await self._items.update_fields(
+            item.id,
+            display_name=name,
+            expiration_date=expires,
+            status=desired_status,
+            archived_at=None,
+        )
+        if updated is None:
+            raise VmControlProxyError(None)
+        return updated
+
+    async def _archive_missing(self, seen: set[str]) -> None:
+        linked = await self._items.list_by_external_source(EXTERNAL_SOURCE)
+        now = datetime.utcnow().replace(microsecond=0)
+        for item in linked:
+            if item.external_id in seen or item.status == ItemStatus.ARCHIVED:
+                continue
+            await self._items.update_fields(
+                item.id,
+                status=ItemStatus.ARCHIVED,
+                archived_at=now,
+            )
+
+
+def _parse_proxy(raw: dict[str, Any]) -> dict[str, Any] | None:
+    proxy_id = raw.get("id")
+    if not isinstance(proxy_id, str) or not _UUID_RE.fullmatch(proxy_id):
+        return None
+    if "renewalDate" not in raw:
+        return None
+    renewal = raw.get("renewalDate")
+    if renewal is None:
+        expires = None
+    elif isinstance(renewal, str) and _DATE_RE.fullmatch(renewal):
+        try:
+            expires = date.fromisoformat(renewal)
+        except ValueError:
+            return None
+    else:
+        return None
+    return {
+        "id": proxy_id,
+        "ip": raw.get("ip"),
+        "provider": raw.get("provider"),
+        "assignment": raw.get("assignment") if isinstance(raw.get("assignment"), dict) else None,
+        "expiration_date": expires,
+    }
+
+
+def _display_name(proxy: dict[str, Any]) -> str:
+    ip = str(proxy.get("ip") or "").strip()
+    provider = str(proxy.get("provider") or "").strip()
+    parts = [part for part in (ip, provider) if part]
+    assignment = proxy.get("assignment")
+    if isinstance(assignment, dict) and assignment.get("vmid") is not None:
+        server = str(assignment.get("serverName") or "").strip()
+        vm = f"VM {assignment['vmid']}"
+        if server:
+            vm = f"{vm}/{server}"
+        parts.append(vm)
+    name = " · ".join(parts) if parts else "Proxy"
+    if len(name) <= 80:
+        return name
+    return name[:77] + "..."

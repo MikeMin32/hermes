@@ -105,7 +105,7 @@ class ExpirationItem:
     id: int
     item_type: ItemType
     display_name: str
-    expiration_date: date
+    expiration_date: date | None
     renewal_period_value: int | None
     renewal_period_unit: RenewalUnit
     status: ItemStatus
@@ -115,6 +115,8 @@ class ExpirationItem:
     created_at: datetime
     updated_at: datetime
     archived_at: datetime | None = None
+    external_source: str | None = None
+    external_id: str | None = None
 
 
 @dataclass(slots=True, frozen=True)

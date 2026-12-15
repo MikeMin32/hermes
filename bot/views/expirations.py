@@ -18,6 +18,7 @@ from utils.formatters import (
     EMPTY_VALUE,
     SYMBOL_ACTIVE,
     SYMBOL_INACTIVE,
+    SYMBOL_NONE,
     SYMBOL_PARTIAL,
     SYMBOL_UNAVAILABLE,
     escape,
@@ -46,7 +47,9 @@ def render_type_list(
     for item in items:
         symbol = _status_symbol(item, today)
         remaining = service.remaining_label(item)
-        if item.expiration_date < today:
+        if item.expiration_date is None:
+            lines.append(f"{symbol} {escape(item.display_name)} — no renewal date")
+        elif item.expiration_date < today:
             overdue = remaining.replace(" overdue", " ago") if "overdue" in remaining else remaining
             lines.append(f"{symbol} {escape(item.display_name)} — expired {escape(overdue)}")
         else:
@@ -56,6 +59,8 @@ def render_type_list(
 
 
 def _status_symbol(item: ExpirationItem, today: date) -> str:
+    if item.expiration_date is None:
+        return SYMBOL_NONE
     delta = (item.expiration_date - today).days
     if delta < 0:
         return SYMBOL_INACTIVE
@@ -130,11 +135,16 @@ def render_record_details(item: ExpirationItem, service: ExpirationService) -> s
         ReminderMode.NONE: "Disabled",
     }[item.reminder_mode]
     updated = item.updated_at.strftime("%d %b %Y %H:%M") if item.updated_at else EMPTY_VALUE
+    expires = (
+        "No renewal date"
+        if item.expiration_date is None
+        else format_date_display(item.expiration_date)
+    )
     lines = [
         f"{item.item_type.icon} <b>{escape(item.display_name)}</b>",
         "",
         f"Type: {escape(item.item_type.label)}",
-        f"Expires: {escape(format_date_display(item.expiration_date))}",
+        f"Expires: {escape(expires)}",
         f"Remaining: {escape(remaining)}",
         f"Renewal: {escape(service.format_renewal(item))}",
         f"Reminders: {escape(reminder)}",
@@ -169,7 +179,7 @@ def render_create_preview(
 def render_renew_confirm(item: ExpirationItem, new_date: date) -> str:
     return (
         f"Renew {escape(item.display_name)}?\n\n"
-        f"Current expiration: {escape(format_date_display(item.expiration_date))}\n"
+        f"Current expiration: {escape(_expiration_text(item))}\n"
         f"New expiration: {escape(format_date_display(new_date))}"
     )
 
@@ -263,7 +273,8 @@ def render_reminder_digest_parts(
     for entry in entries:
         symbol = _digest_urgency_symbol(entry.days_until)
         status = digest_status_label(entry.days_until)
-        short_date = entry.item.expiration_date.strftime("%d %b")
+        when = entry.item.expiration_date
+        short_date = when.strftime("%d %b") if when is not None else "—"
         lines.append(
             f"{symbol} {entry.item.item_type.icon} "
             f"{escape(entry.item.item_type.label)} — {escape(entry.item.display_name)}\n"
@@ -308,9 +319,22 @@ def render_reminder_digest_parts(
     return parts
 
 
+def _expiration_text(item: ExpirationItem) -> str:
+    if item.expiration_date is None:
+        return "No renewal date"
+    return format_date_display(item.expiration_date)
+
+
 def render_reminder_message(item: ExpirationItem, service: ExpirationService) -> str:
     """Legacy single-item reminder text (kept for tests / compatibility)."""
     today = service.today()
+    if item.expiration_date is None:
+        return (
+            f"{SYMBOL_UNAVAILABLE} <b>Expiration reminder</b>\n\n"
+            f"Type: {escape(item.item_type.label)}\n"
+            f"Name: {escape(item.display_name)}\n"
+            "Expires: No renewal date"
+        )
     if item.expiration_date < today:
         return (
             "🔴 <b>Expired record</b>\n\n"
@@ -322,6 +346,6 @@ def render_reminder_message(item: ExpirationItem, service: ExpirationService) ->
         f"{SYMBOL_UNAVAILABLE} <b>Expiration reminder</b>\n\n"
         f"Type: {escape(item.item_type.label)}\n"
         f"Name: {escape(item.display_name)}\n"
-        f"Expires: {escape(format_date_display(item.expiration_date))}\n"
+        f"Expires: {escape(_expiration_text(item))}\n"
         f"Remaining: {escape(service.remaining_label(item))}"
     )

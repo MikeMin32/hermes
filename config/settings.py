@@ -7,6 +7,7 @@ import re
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import dotenv_values, load_dotenv
@@ -305,6 +306,41 @@ class Settings(BaseModel):
     reminder_max_offsets: int = Field(default=20, ge=1, le=50)
 
     log_level: str = "INFO"
+    vm_control_url: str | None = None
+    vm_control_token: SecretStr | None = None
+
+    @field_validator("vm_control_url", mode="before")
+    @classmethod
+    def _validate_vm_control_url(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        parsed = urlparse(text)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+        ):
+            raise ValueError(
+                "VM_CONTROL_URL must be an absolute http(s) URL without credentials"
+            )
+        return text.rstrip("/")
+
+    @field_validator("vm_control_token", mode="before")
+    @classmethod
+    def _validate_vm_control_token(cls, value: object) -> SecretStr | None:
+        if value is None:
+            return None
+        if isinstance(value, SecretStr):
+            text = value.get_secret_value().strip()
+        else:
+            text = str(value).strip()
+        if not text:
+            return None
+        return SecretStr(text)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -411,6 +447,9 @@ class Settings(BaseModel):
             validate_development_database_path(self.database_path)
         return self
 
+    def proxy_sync_configured(self) -> bool:
+        return bool(self.vm_control_url and self.vm_control_token)
+
     def is_authorized(self, user_id: int | None) -> bool:
         return user_id is not None and user_id in self.allowed_user_ids
 
@@ -496,6 +535,13 @@ def load_settings(
         vm_allowlist = frozenset()
         prefix = ()
 
+    vm_control_url = _env("VM_CONTROL_URL")
+    vm_control_token = _env("VM_CONTROL_TOKEN")
+    if (vm_control_url is None) != (vm_control_token is None):
+        raise ConfigurationError(
+            "VM_CONTROL_URL and VM_CONTROL_TOKEN must both be set, or both left unset."
+        )
+
     database_raw = _env("HERMES_DATABASE_PATH", str(DEFAULT_DATABASE_PATH)) or str(
         DEFAULT_DATABASE_PATH
     )
@@ -551,6 +597,8 @@ def load_settings(
             expiration_page_size=_env_int("EXPIRATION_PAGE_SIZE", 8),
             expiration_notes_max_length=_env_int("EXPIRATION_NOTES_MAX_LENGTH", 500),
             log_level=_env("LOG_LEVEL", "INFO") or "INFO",
+            vm_control_url=vm_control_url,
+            vm_control_token=vm_control_token,
         )
     except ValidationError as exc:
         # Avoid dumping raw env values; keep loc + msg only.

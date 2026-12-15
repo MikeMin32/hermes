@@ -99,6 +99,7 @@ def _user_error(fault: ExpirationServiceFault) -> str:
         "notes_too_long": errors.INVALID_VALUE,
         "sensitive": errors.INVALID_VALUE,
         "not_found": errors.RECORD_UNAVAILABLE,
+        "sync_failed": errors.SYNC_FAILED,
     }
     if fault.category == ExpirationErrorCategory.NOT_FOUND:
         return errors.RECORD_UNAVAILABLE
