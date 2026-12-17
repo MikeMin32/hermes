@@ -120,6 +120,58 @@ class VmControlProxyClient:
         ):
             raise VmControlProxyError(status)
 
+    async def list_subscriptions(self) -> list[dict[str, Any]]:
+        status, payload = await self._send(
+            "GET", "/api/integrations/hermes/subscriptions", None
+        )
+        if status != 200:
+            raise VmControlProxyError(status)
+        parsed = _json_body(payload)
+        if not isinstance(parsed, list) or any(not isinstance(item, dict) for item in parsed):
+            raise VmControlProxyError(status)
+        return parsed
+
+    async def create_subscription(
+        self, subscription_id: str, name: str, category: str, expiration_date: str | None
+    ) -> dict[str, Any]:
+        body = {
+            "id": subscription_id,
+            "displayName": name,
+            "category": category,
+            "expirationDate": expiration_date,
+        }
+        status, payload = await self._send(
+            "POST", "/api/integrations/hermes/subscriptions", json.dumps(body).encode()
+        )
+        if status != 201:
+            raise VmControlProxyError(status)
+        saved = _json_body(payload)
+        if not isinstance(saved, dict) or saved.get("id") != subscription_id:
+            raise VmControlProxyError(status)
+        if saved.get("displayName") != name or saved.get("expirationDate") != expiration_date:
+            raise VmControlProxyError(status)
+        return saved
+
+    async def patch_subscription(
+        self, subscription_id: str, fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        status, payload = await self._send(
+            "PATCH",
+            f"/api/integrations/hermes/subscriptions/{subscription_id}",
+            json.dumps(fields).encode(),
+        )
+        if status != 200:
+            raise VmControlProxyError(status)
+        saved = _json_body(payload)
+        if not isinstance(saved, dict) or saved.get("id") != subscription_id:
+            raise VmControlProxyError(status)
+        for key, value in fields.items():
+            if key == "updatedAt":
+                continue
+            if saved.get(key) != value:
+                raise VmControlProxyError(status)
+        return saved
+
     async def _send(
         self,
         method: str,
