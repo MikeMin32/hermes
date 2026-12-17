@@ -333,6 +333,95 @@ class ExpirationRepository:
         await self._db.commit()
         return await self.get_by_id(item_id)
 
+    async def link_kind(self, external_id: str) -> str | None:
+        row = await self._db.fetchone(
+            "SELECT kind FROM vm_control_links WHERE external_id = ?",
+            (external_id,),
+        )
+        return str(row["kind"]) if row else None
+
+    async def remote_updated_at(self, external_id: str) -> str | None:
+        row = await self._db.fetchone(
+            "SELECT remote_updated_at FROM vm_control_links WHERE external_id = ?",
+            (external_id,),
+        )
+        if row is None or row["remote_updated_at"] is None:
+            return None
+        return str(row["remote_updated_at"])
+
+    async def remember_link(
+        self, external_id: str, kind: str, remote_updated_at: str | None
+    ) -> None:
+        await self._db.execute(
+            """
+            INSERT INTO vm_control_links (external_id, kind, remote_updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(external_id) DO UPDATE SET
+                kind = excluded.kind,
+                remote_updated_at = COALESCE(
+                    excluded.remote_updated_at, vm_control_links.remote_updated_at
+                )
+            """,
+            (external_id, kind, remote_updated_at),
+        )
+        await self._db.commit()
+
+    async def attach_external(
+        self, item_id: int, source: str, external_id: str
+    ) -> ExpirationItem | None:
+        await self._db.execute(
+            """
+            UPDATE expiration_items
+            SET external_source = ?, external_id = ?, updated_at = datetime('now')
+            WHERE id = ? AND external_id IS NULL
+            """,
+            (source, external_id, item_id),
+        )
+        await self._db.commit()
+        return await self.get_by_id(item_id)
+
+    async def reserve_subscription_id(
+        self,
+        *,
+        user_id: int,
+        item_type: str,
+        display_name: str,
+        expiration_date: str,
+    ) -> str:
+        """Reuse one VM Control id for the same unconfirmed create."""
+        from uuid import uuid4
+
+        key = (user_id, item_type, display_name, expiration_date)
+        existing = await self._db.fetchone(
+            """
+            SELECT subscription_id FROM subscription_create_intents
+            WHERE user_id = ? AND item_type = ? AND display_name = ? AND expiration_date = ?
+            """,
+            key,
+        )
+        if existing is not None:
+            return str(existing["subscription_id"])
+        subscription_id = str(uuid4())
+        await self._db.execute(
+            """
+            INSERT OR IGNORE INTO subscription_create_intents (
+                user_id, item_type, display_name, expiration_date, subscription_id
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (*key, subscription_id),
+        )
+        await self._db.commit()
+        stored = await self._db.fetchone(
+            """
+            SELECT subscription_id FROM subscription_create_intents
+            WHERE user_id = ? AND item_type = ? AND display_name = ? AND expiration_date = ?
+            """,
+            key,
+        )
+        if stored is None:
+            raise RuntimeError("subscription intent was not stored")
+        return str(stored["subscription_id"])
+
     async def list_active_for_reminders(self) -> list[ExpirationItem]:
         rows = await self._db.fetchall(
             """

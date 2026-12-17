@@ -124,7 +124,7 @@ class VmControlProxySync:
         existing = await self._items.get_by_external(EXTERNAL_SOURCE, external_id)
         if existing is None:
             try:
-                return await self._items.create(
+                created = await self._items.create(
                     item_type=ItemType.PROXY,
                     display_name=name,
                     expiration_date=expires,
@@ -141,7 +141,12 @@ class VmControlProxySync:
                 existing = await self._items.get_by_external(EXTERNAL_SOURCE, external_id)
                 if existing is None:
                     raise
-        return await self._update(existing, name, expires, desired_status)
+            else:
+                await self._items.remember_link(external_id, "proxy", None)
+                return created
+        updated = await self._update(existing, name, expires, desired_status)
+        await self._items.remember_link(external_id, "proxy", None)
+        return updated
 
     async def _update(
         self,
@@ -173,6 +178,10 @@ class VmControlProxySync:
         now = datetime.utcnow().replace(microsecond=0)
         for item in linked:
             if item.external_id in seen or item.status == ItemStatus.ARCHIVED:
+                continue
+            if item.external_id and await self._items.link_kind(item.external_id) == "subscription":
+                continue
+            if item.item_type is not ItemType.PROXY:
                 continue
             await self._items.update_fields(
                 item.id,

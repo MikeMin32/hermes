@@ -499,6 +499,30 @@ async def handle_confirm(
                 record_details_keyboard(item),
             )
             return
+        if payload.get("subscription_id"):
+            try:
+                item = await services.subscription_sync.create(
+                    payload["subscription_id"],
+                    ItemType(payload["item_type"]),
+                    payload["display_name"],
+                    date.fromisoformat(payload["expiration_date"]),
+                    user.id,
+                )
+            except Exception:
+                retry = services.expiration_pending.create(
+                    user_id=user.id, kind=ExpPendingKind.CREATE, payload=payload
+                )
+                await edit_callback_message(
+                    callback, errors.SYNC_FAILED, create_confirm_keyboard(retry.action_id)
+                )
+                return
+            await state.clear()
+            await edit_callback_message(
+                callback,
+                render_record_details(item, services.expiration),
+                record_details_keyboard(item),
+            )
+            return
         if payload.get("item_type") == ItemType.PROXY.value and services.proxy_sync.configured:
             await edit_callback_message(
                 callback, errors.ACTION_EXPIRED, expirations_menu_keyboard()
@@ -662,6 +686,36 @@ async def add_date_message(message: Message, state: FSMContext, services: Servic
             message,
             f"Create a draft in VM Control?\n\n{name} · {parsed.isoformat()}\n"
             "Add connection details privately in VM Control. Global reminders will apply.",
+            create_confirm_keyboard(pending.action_id),
+        )
+        return
+    data = await state.get_data()
+    if services.subscription_sync.configured and data.get("item_type") != ItemType.PROXY.value:
+        name = data.get("display_name")
+        item_type = data.get("item_type")
+        if message.from_user is None or not isinstance(name, str) or not isinstance(item_type, str):
+            await state.clear()
+            return
+        subscription_id = await services.expiration_repo.reserve_subscription_id(
+            user_id=message.from_user.id,
+            item_type=item_type,
+            display_name=name,
+            expiration_date=parsed.isoformat(),
+        )
+        pending = services.expiration_pending.create(
+            user_id=message.from_user.id,
+            kind=ExpPendingKind.CREATE,
+            payload={
+                "subscription_id": subscription_id,
+                "display_name": name,
+                "expiration_date": parsed.isoformat(),
+                "item_type": item_type,
+            },
+        )
+        await safe_send(
+            message,
+            f"Create this subscription in VM Control?\n\n{name} · {parsed.isoformat()}\n"
+            "It stays pending until VM Control accepts it.",
             create_confirm_keyboard(pending.action_id),
         )
         return
