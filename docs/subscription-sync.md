@@ -15,3 +15,6 @@ repository and mode `0600`.
 
 Proxy synchronization is unchanged. Subscription pulls never archive proxy
 rows, and proxy pulls never archive rows marked as subscriptions.
+
+Production deployment commands are in the VM Control file
+`docs/production-rollout.md`. This repository does not run in Docker.
