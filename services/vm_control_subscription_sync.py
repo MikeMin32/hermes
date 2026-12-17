@@ -64,6 +64,49 @@ class VmControlSubscriptionSync:
                 await self._upsert(row)
             await self._archive_missing({row["id"] for row in parsed})
 
+    async def ensure_imported_link(self, hermes_item_id: int) -> str | None:
+        """Attach a VM Control subscription that was imported for this local row.
+
+        The lookup uses the stable Hermes id. It does not match names, and it
+        does not change the local expiration until a later publish succeeds.
+        """
+        client = self._client
+        if client is None:
+            return None
+        async with self._sync_lock:
+            local = await self._items.get_by_id(hermes_item_id)
+            if local is None:
+                return None
+            if local.external_source == EXTERNAL_SOURCE and local.external_id:
+                return local.external_id
+            raw = await client.list_subscriptions()
+            external_id = next(
+                (
+                    row["id"]
+                    for row in raw
+                    if row.get("hermesItemId") == hermes_item_id and isinstance(row.get("id"), str)
+                ),
+                None,
+            )
+            if not isinstance(external_id, str):
+                return None
+            if local.external_id is None:
+                await self._items.attach_external(local.id, EXTERNAL_SOURCE, external_id)
+            updated = next(
+                (
+                    row.get("updatedAt")
+                    for row in raw
+                    if row.get("id") == external_id and isinstance(row.get("updatedAt"), str)
+                ),
+                None,
+            )
+            await self._items.remember_link(
+                external_id,
+                "subscription",
+                updated if isinstance(updated, str) else None,
+            )
+            return external_id
+
     async def create(
         self, subscription_id: str, item_type: ItemType, name: str, expires: date, user_id: int
     ):

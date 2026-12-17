@@ -274,3 +274,106 @@ async def test_http_timeout_fails_before_a_local_write() -> None:
         await client.list_subscriptions()
     listener.close()
 
+
+@pytest.mark.asyncio
+async def test_imported_subscription_stays_editable_from_telegram(services) -> None:
+    from models.expiration import ReminderKind
+    from repositories.reminder_repository import ReminderRepository
+    from services.expiration_service import ExpirationService, ExpirationServiceFault
+
+    local = await services.expiration.create_record(
+        user_id=7,
+        item_type=ItemType.SERVER,
+        display_name="Shelf",
+        expiration_date=date(2026, 12, 20),
+        renewal_period_value=None,
+        renewal_period_unit=RenewalUnit.NONE,
+        reminder_mode=ReminderMode.GLOBAL,
+        notes=None,
+    )
+    http = SubscriptionHttp()
+    http.rows = [{
+        "id": SUBSCRIPTION_ID,
+        "displayName": "Shelf",
+        "category": "SERVER",
+        "status": "ACTIVE",
+        "expirationDate": "2026-12-20",
+        "hermesItemId": local.id,
+        "updatedAt": "2026-12-17T10:00:00.000Z",
+    }]
+    sync = _sync(services, http)
+    reminders = ReminderRepository(services.database)
+    expiration = ExpirationService(
+        services.settings,
+        services.expiration_repo,
+        reminders,
+        renewal_publisher=sync.publish_date,
+        name_publisher=sync.publish_name,
+        status_publisher=sync.publish_status,
+    )
+    expiration.bind_imported_linker(sync.ensure_imported_link)
+    await reminders.mark_sent(
+        item_id=local.id,
+        expiration_date=date(2026, 12, 20),
+        reminder_kind=ReminderKind.DAILY,
+        reminder_offset=20261217,
+        recipient_user_id=7,
+    )
+
+    http.fail = True
+    with pytest.raises(ExpirationServiceFault):
+        await expiration.renew(user_id=7, item_id=local.id, new_expiration=date(2027, 1, 4))
+    unchanged = await services.expiration_repo.get_by_id(local.id)
+    assert unchanged is not None
+    assert unchanged.expiration_date == date(2026, 12, 20)
+    assert unchanged.external_id is None
+    assert await reminders.was_sent(
+        item_id=local.id,
+        expiration_date=date(2026, 12, 20),
+        reminder_kind=ReminderKind.DAILY,
+        reminder_offset=20261217,
+        recipient_user_id=7,
+    )
+
+    http.fail = False
+    updated = await expiration.renew(user_id=7, item_id=local.id, new_expiration=date(2027, 1, 4))
+    assert updated.external_id == SUBSCRIPTION_ID
+    assert updated.expiration_date == date(2027, 1, 4)
+    assert not await reminders.was_sent(
+        item_id=local.id,
+        expiration_date=date(2026, 12, 20),
+        reminder_kind=ReminderKind.DAILY,
+        reminder_offset=20261217,
+        recipient_user_id=7,
+    )
+    assert not await reminders.was_sent(
+        item_id=local.id,
+        expiration_date=date(2027, 1, 4),
+        reminder_kind=ReminderKind.DAILY,
+        reminder_offset=20261217,
+        recipient_user_id=7,
+    )
+    patches = [body for method, _url, body in http.calls if method == "PATCH" and body]
+    sent = json.loads(patches[-1])
+    assert sent["expirationDate"] == "2027-01-04"
+
+    renamed = await expiration.update_field(
+        user_id=7, item_id=local.id, field="display_name", value="Shelf renamed"
+    )
+    assert renamed.display_name == "Shelf renamed"
+    archived = await expiration.archive(user_id=7, item_id=local.id)
+    assert archived.status is ItemStatus.ARCHIVED
+    restored = await expiration.resume(user_id=7, item_id=local.id)
+    assert restored.status is ItemStatus.ACTIVE
+
+    http.rows[0]["displayName"] = "Shelf renamed"
+    http.rows[0]["expirationDate"] = "2027-01-04"
+    http.rows[0]["status"] = "ACTIVE"
+    http.rows[0]["updatedAt"] = "2026-12-17T11:00:00.000Z"
+    await _sync(services, http).pull()
+    rows = await services.expiration_repo.list_by_external_source("vm-control")
+    assert len(rows) == 1
+    assert rows[0].id == local.id
+    assert rows[0].display_name == "Shelf renamed"
+    assert rows[0].expiration_date == date(2027, 1, 4)
+

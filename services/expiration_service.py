@@ -69,6 +69,7 @@ class ExpirationService:
         name_publisher: Callable[[str, str], Awaitable[None]] | None = None,
         status_publisher: Callable[[str, str], Awaitable[None]] | None = None,
         reminder_publisher: Callable[[str, str], Awaitable[None]] | None = None,
+        imported_linker: Callable[[int], Awaitable[str | None]] | None = None,
     ) -> None:
         self._settings = settings
         self._items = items
@@ -77,12 +78,35 @@ class ExpirationService:
         self._renewal_publisher = renewal_publisher
         self._status_publisher = status_publisher
         self._reminder_publisher = reminder_publisher
+        self._imported_linker = imported_linker
         self._locks: dict[int, asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
 
     def bind_renewal_publisher(self, publisher: PublishRenewal | None) -> None:
         """Install the VM Control writer used before a linked renewal is stored."""
         self._renewal_publisher = publisher
+
+    def bind_imported_linker(self, linker: Callable[[int], Awaitable[str | None]] | None) -> None:
+        """Find the VM Control id of a row imported from this local record."""
+        self._imported_linker = linker
+
+    async def _adopt_imported(self, item: ExpirationItem) -> ExpirationItem:
+        if item.external_id is not None or self._imported_linker is None:
+            return item
+        try:
+            external_id = await self._imported_linker(item.id)
+        except Exception as exc:
+            raise ExpirationServiceFault(ExpirationErrorCategory.INTERNAL, "sync_failed") from exc
+        if not external_id:
+            return item
+        return await self.get_any(item.id)
+
+    async def _publishes_as_subscription(self, item: ExpirationItem) -> bool:
+        if item.external_source != "vm-control" or not item.external_id:
+            return False
+        if item.item_type is not ItemType.PROXY:
+            return True
+        return await self._items.link_kind(item.external_id) == "subscription"
 
     async def _lock_for(self, item_id: int) -> asyncio.Lock:
         async with self._locks_guard:
@@ -278,13 +302,22 @@ class ExpirationService:
     ) -> ExpirationItem:
         lock = await self._lock_for(item_id)
         async with lock:
-            item = await self.get_any(item_id)
+            item = await self._adopt_imported(await self.get_any(item_id))
             if item.status == ItemStatus.ARCHIVED and field != "status":
                 raise ExpirationServiceFault(ExpirationErrorCategory.NOT_FOUND, "not_found")
             updates: dict = {}
             if field == "display_name":
                 name = self.validate_display_name(str(value))
-                if item.external_source == "vm-control" and item.item_type is ItemType.PROXY:
+                if await self._publishes_as_subscription(item):
+                    try:
+                        if not self._name_publisher or not item.external_id:
+                            raise ValueError("No publisher")
+                        await self._name_publisher(item.external_id, name)
+                    except Exception as exc:
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.INTERNAL, "sync_failed"
+                        ) from exc
+                elif item.external_source == "vm-control" and item.item_type is ItemType.PROXY:
                     if not safe_proxy_name(name):
                         raise ExpirationServiceFault(
                             ExpirationErrorCategory.VALIDATION, "invalid_proxy_name"
@@ -317,11 +350,7 @@ class ExpirationService:
                 updates["notes"] = self.validate_notes(None if value is None else str(value))
             elif field == "reminder_mode":
                 mode = ReminderMode(str(value))
-                if (
-                    item.external_source == "vm-control"
-                    and item.external_id
-                    and item.item_type is not ItemType.PROXY
-                ):
+                if await self._publishes_as_subscription(item):
                     publisher = self._reminder_publisher
                     if publisher is None:
                         raise ExpirationServiceFault(
@@ -401,12 +430,8 @@ class ExpirationService:
     ) -> ExpirationItem:
         lock = await self._lock_for(item_id)
         async with lock:
-            item = await self.get_any(item_id)
-            if (
-                item.external_source == "vm-control"
-                and item.external_id
-                and item.item_type is not ItemType.PROXY
-            ):
+            item = await self._adopt_imported(await self.get_any(item_id))
+            if await self._publishes_as_subscription(item):
                 publisher = self._status_publisher
                 if publisher is None:
                     raise ExpirationServiceFault(ExpirationErrorCategory.INTERNAL, "sync_failed")
@@ -491,7 +516,7 @@ class ExpirationService:
     ) -> ExpirationItem:
         lock = await self._lock_for(item_id)
         async with lock:
-            item = await self.get(item_id)
+            item = await self._adopt_imported(await self.get(item_id))
             old_expiration = item.expiration_date
             await self._push_linked_date(item, new_expiration)
             try:

@@ -66,16 +66,23 @@ def build_services(settings: Settings) -> ServiceContainer:
     proxy_sync = VmControlProxySync(expiration_repo, client)
     subscription_sync = VmControlSubscriptionSync(expiration_repo, client)
 
+    async def _subscription_link(external_id: str) -> bool:
+        return await expiration_repo.link_kind(external_id) == "subscription"
+
     async def publish_linked_renewal(external_id: str, new_expiration):
         item = await expiration_repo.get_by_external("vm-control", external_id)
-        if item is not None and item.item_type is not ItemType.PROXY:
+        if await _subscription_link(external_id) or (
+            item is not None and item.item_type is not ItemType.PROXY
+        ):
             await subscription_sync.publish_date(external_id, new_expiration)
             return
         await proxy_sync.publish_renewal(external_id, new_expiration)
 
     async def publish_linked_name(external_id: str, name: str) -> None:
         item = await expiration_repo.get_by_external("vm-control", external_id)
-        if item is not None and item.item_type is not ItemType.PROXY:
+        if await _subscription_link(external_id) or (
+            item is not None and item.item_type is not ItemType.PROXY
+        ):
             await subscription_sync.publish_name(external_id, name)
             return
         await proxy_sync.publish_name(external_id, name)
@@ -89,6 +96,7 @@ def build_services(settings: Settings) -> ServiceContainer:
         status_publisher=subscription_sync.publish_status,
         reminder_publisher=subscription_sync.publish_reminder,
     )
+    expiration.bind_imported_linker(subscription_sync.ensure_imported_link)
     reminders = ReminderService(settings, expiration, expiration_repo, reminder_repo)
 
     if settings.vm_feature_enabled:
