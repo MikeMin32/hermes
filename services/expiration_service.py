@@ -68,6 +68,7 @@ class ExpirationService:
         renewal_publisher: PublishRenewal | None = None,
         name_publisher: Callable[[str, str], Awaitable[None]] | None = None,
         status_publisher: Callable[[str, str], Awaitable[None]] | None = None,
+        reminder_publisher: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
         self._items = items
@@ -75,6 +76,7 @@ class ExpirationService:
         self._name_publisher = name_publisher
         self._renewal_publisher = renewal_publisher
         self._status_publisher = status_publisher
+        self._reminder_publisher = reminder_publisher
         self._locks: dict[int, asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
 
@@ -282,7 +284,7 @@ class ExpirationService:
             updates: dict = {}
             if field == "display_name":
                 name = self.validate_display_name(str(value))
-                if item.external_source == "vm-control":
+                if item.external_source == "vm-control" and item.item_type is ItemType.PROXY:
                     if not safe_proxy_name(name):
                         raise ExpirationServiceFault(
                             ExpirationErrorCategory.VALIDATION, "invalid_proxy_name"
@@ -295,6 +297,15 @@ class ExpirationService:
                         raise ExpirationServiceFault(
                             ExpirationErrorCategory.INTERNAL, "proxy_save_failed"
                         ) from exc
+                elif item.external_source == "vm-control" and item.external_id:
+                    try:
+                        if not self._name_publisher:
+                            raise ValueError("No publisher")
+                        await self._name_publisher(item.external_id, name)
+                    except Exception as exc:
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.INTERNAL, "sync_failed"
+                        ) from exc
                 updates["display_name"] = name
             elif field == "expiration_date":
                 new_date = value if isinstance(value, date) else self.parse_date(str(value))
@@ -306,6 +317,22 @@ class ExpirationService:
                 updates["notes"] = self.validate_notes(None if value is None else str(value))
             elif field == "reminder_mode":
                 mode = ReminderMode(str(value))
+                if (
+                    item.external_source == "vm-control"
+                    and item.external_id
+                    and item.item_type is not ItemType.PROXY
+                ):
+                    publisher = self._reminder_publisher
+                    if publisher is None:
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.INTERNAL, "sync_failed"
+                        )
+                    try:
+                        await publisher(item.external_id, mode.value)
+                    except Exception as exc:
+                        raise ExpirationServiceFault(
+                            ExpirationErrorCategory.INTERNAL, "sync_failed"
+                        ) from exc
                 updates["reminder_mode"] = mode
             elif field == "renewal":
                 if not isinstance(value, tuple) or len(value) != 2:

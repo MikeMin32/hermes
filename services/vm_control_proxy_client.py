@@ -29,6 +29,7 @@ def urllib_transport(
     url: str,
     headers: dict[str, str],
     body: bytes | None,
+    timeout: float = 20,
 ) -> tuple[int, bytes]:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -38,7 +39,7 @@ def urllib_transport(
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
-    connection = connection_cls(parsed.hostname, port, timeout=20)
+    connection = connection_cls(parsed.hostname, port, timeout=timeout)
     try:
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()

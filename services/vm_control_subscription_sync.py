@@ -82,19 +82,55 @@ class VmControlSubscriptionSync:
                     "item_type": item_type,
                     "expiration_date": expires,
                     "status": ItemStatus.ACTIVE,
+                    "reminder_mode": "global",
                     "updated_at": saved.get("updatedAt"),
                 },
                 created_by=user_id,
             )
 
+    async def publish_name(self, external_id: str, name: str) -> None:
+        await self._publish(
+            external_id,
+            {"displayName": name},
+            lambda item: item.display_name == name,
+        )
+
     async def publish_date(self, external_id: str, new_expiration: date) -> None:
-        await self._patch(external_id, {"expirationDate": new_expiration.isoformat()})
+        await self._publish(
+            external_id,
+            {"expirationDate": new_expiration.isoformat()},
+            lambda item: item.expiration_date == new_expiration,
+        )
 
     async def publish_status(self, external_id: str, status: str) -> None:
         remote = {"active": "ACTIVE", "paused": "PAUSED", "archived": "ARCHIVED"}.get(status)
         if remote is None:
             raise VmControlProxyError(None)
-        await self._patch(external_id, {"status": remote})
+        expected = ItemStatus(status)
+        await self._publish(
+            external_id, {"status": remote}, lambda item: item.status is expected
+        )
+
+    async def publish_reminder(self, external_id: str, mode: str) -> None:
+        if mode not in {"global", "custom", "none"}:
+            raise VmControlProxyError(None)
+        await self._publish(
+            external_id,
+            {"reminderMode": mode},
+            lambda item: item.reminder_mode.value == mode,
+        )
+
+    async def _publish(self, external_id: str, fields: dict[str, Any], matches) -> None:
+        try:
+            await self._patch(external_id, fields)
+        except VmControlProxyError as exc:
+            if exc.status != 409:
+                raise
+            await self.pull()
+            current = await self._items.get_by_external(EXTERNAL_SOURCE, external_id)
+            if current is not None and matches(current):
+                return
+            raise
 
     async def _patch(self, external_id: str, fields: dict[str, Any]) -> None:
         client = self._client
@@ -128,7 +164,7 @@ class VmControlSubscriptionSync:
                     expiration_date=row["expiration_date"],
                     renewal_period_value=None,
                     renewal_period_unit=RenewalUnit.NONE,
-                    reminder_mode=ReminderMode.GLOBAL,
+                    reminder_mode=ReminderMode(row.get("reminder_mode") or "global"),
                     notes=None,
                     created_by=created_by,
                     status=row["status"],
@@ -145,7 +181,8 @@ class VmControlSubscriptionSync:
                 display_name=row["name"],
                 expiration_date=row["expiration_date"],
                 status=row["status"],
-                archived_at=None,
+                reminder_mode=ReminderMode(row.get("reminder_mode") or "global"),
+                archived_at=None if row["status"] is not ItemStatus.ARCHIVED else datetime.utcnow(),
             )
         await self._items.remember_link(external_id, "subscription", row.get("updated_at"))
         return existing
@@ -180,8 +217,11 @@ def _parse(raw: dict[str, Any]) -> dict[str, Any] | None:
     expiration = raw.get("expirationDate")
     if expiration is not None and not isinstance(expiration, str):
         return None
-    if raw.get("status") == "PAUSED" or expiration is None:
+    remote_status = raw.get("status")
+    if remote_status == "PAUSED":
         status = ItemStatus.PAUSED
+    elif remote_status in {"ARCHIVED", "CANCELLED"}:
+        status = ItemStatus.ARCHIVED
     else:
         status = ItemStatus.ACTIVE
     if not isinstance(expiration, str):
@@ -191,6 +231,9 @@ def _parse(raw: dict[str, Any]) -> dict[str, Any] | None:
             parsed_date = date.fromisoformat(expiration)
         except ValueError:
             return None
+    reminder = raw.get("reminderMode")
+    if reminder not in {"global", "custom", "none"}:
+        reminder = "global"
     updated = raw.get("updatedAt")
     hermes_item_id = raw.get("hermesItemId")
     return {
@@ -199,6 +242,7 @@ def _parse(raw: dict[str, Any]) -> dict[str, Any] | None:
         "item_type": _CATEGORY_TYPE[category],
         "expiration_date": parsed_date,
         "status": status,
+        "reminder_mode": reminder,
         "updated_at": updated if isinstance(updated, str) else None,
         "hermes_item_id": hermes_item_id if isinstance(hermes_item_id, int) else None,
     }

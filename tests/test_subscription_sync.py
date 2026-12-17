@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
+import threading
 from datetime import date
 
 import pytest
@@ -10,7 +13,11 @@ import pytest
 from models.expiration import ItemStatus, ItemType, ReminderMode, RenewalUnit
 from services.sqlite_backup import backup_sqlite
 from services.subscription_inventory import inventory_path
-from services.vm_control_proxy_client import VmControlProxyClient, VmControlProxyError
+from services.vm_control_proxy_client import (
+    VmControlProxyClient,
+    VmControlProxyError,
+    urllib_transport,
+)
 from services.vm_control_subscription_sync import VmControlSubscriptionSync
 
 SUBSCRIPTION_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -129,6 +136,29 @@ async def test_stale_patch_is_not_stored_locally(services) -> None:
 
 
 @pytest.mark.asyncio
+async def test_lost_acknowledgement_uses_the_saved_remote_date(services) -> None:
+    http = SubscriptionHttp()
+    http.rows = [{
+        "id": SUBSCRIPTION_ID,
+        "displayName": "Mail",
+        "category": "DOMAIN",
+        "status": "ACTIVE",
+        "expirationDate": "2026-12-20",
+        "reminderMode": "global",
+        "updatedAt": "2026-12-17T10:00:00.000Z",
+    }]
+    sync = _sync(services, http)
+    await sync.pull()
+    http.status = 409
+    http.rows[0]["expirationDate"] = "2027-01-01"
+    http.rows[0]["updatedAt"] = "2026-12-17T12:00:00.000Z"
+    await sync.publish_date(SUBSCRIPTION_ID, date(2027, 1, 1))
+    current = await services.expiration_repo.get_by_external("vm-control", SUBSCRIPTION_ID)
+    assert current is not None
+    assert current.expiration_date == date(2027, 1, 1)
+
+
+@pytest.mark.asyncio
 async def test_inventory_reports_every_row(services, tmp_path) -> None:
     await services.expiration_repo.create(
         item_type=ItemType.SERVER,
@@ -146,6 +176,60 @@ async def test_inventory_reports_every_row(services, tmp_path) -> None:
     assert report["outcomes"][0]["expirationDate"] is None
     assert report["unknownExpiration"] == 1
     assert report["byCategory"]["SERVER"] == 1
+    assert report["synchronizedProxies"] == 0
+    assert report["linkedSubscriptions"] == 0
+    assert report["duplicateCandidates"] == []
+    assert report["manualReview"] == []
+
+
+@pytest.mark.asyncio
+async def test_restart_reuses_the_same_subscription_id(services) -> None:
+    first = await services.expiration_repo.reserve_subscription_id(
+        user_id=7, item_type="domain", display_name="example.test", expiration_date="2026-12-20"
+    )
+    second = await services.expiration_repo.reserve_subscription_id(
+        user_id=7, item_type="domain", display_name="example.test", expiration_date="2026-12-20"
+    )
+    assert first == second
+
+
+@pytest.mark.asyncio
+async def test_pull_keeps_a_reminder_on_the_same_row(services) -> None:
+    local = await services.expiration.create_record(
+        user_id=7,
+        item_type=ItemType.DOMAIN,
+        display_name="example.test",
+        expiration_date=date(2026, 12, 20),
+        renewal_period_value=None,
+        renewal_period_unit=RenewalUnit.NONE,
+        reminder_mode=ReminderMode.GLOBAL,
+        notes=None,
+    )
+    await services.database.execute(
+        """
+        INSERT INTO sent_reminders (
+            item_id, expiration_date, reminder_kind, reminder_offset, recipient_user_id, sent_at
+        ) VALUES (?, '2026-12-20', 'daily', 20261220, 7, datetime('now'))
+        """,
+        (local.id,),
+    )
+    await services.database.commit()
+    http = SubscriptionHttp()
+    http.rows = [{
+        "id": SUBSCRIPTION_ID,
+        "displayName": "example.test",
+        "category": "DOMAIN",
+        "status": "ACTIVE",
+        "expirationDate": "2026-12-20",
+        "reminderMode": "global",
+        "hermesItemId": local.id,
+        "updatedAt": "2026-12-17T10:00:00.000Z",
+    }]
+    await _sync(services, http).pull()
+    row = await services.database.fetchone(
+        "SELECT item_id FROM sent_reminders WHERE item_id = ?", (local.id,)
+    )
+    assert row is not None
 
 
 @pytest.mark.asyncio
@@ -164,4 +248,29 @@ async def test_sqlite_backup_restores(services, tmp_path) -> None:
     checksum = backup_sqlite(services.settings.database_path, dest)
     assert len(checksum) == 64
     assert dest.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.asyncio
+async def test_http_timeout_fails_before_a_local_write() -> None:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def hang() -> None:
+        connection, _address = listener.accept()
+        connection.settimeout(2)
+        with contextlib.suppress(OSError):
+            connection.recv(64)
+        connection.close()
+
+    threading.Thread(target=hang, daemon=True).start()
+
+    def transport(method, url, headers, body):
+        return urllib_transport(method, url, headers, body, timeout=0.2)
+
+    client = VmControlProxyClient(f"http://127.0.0.1:{port}", "test-token", transport=transport)
+    with pytest.raises(VmControlProxyError):
+        await client.list_subscriptions()
+    listener.close()
 

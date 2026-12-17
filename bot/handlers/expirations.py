@@ -696,11 +696,17 @@ async def add_date_message(message: Message, state: FSMContext, services: Servic
         if message.from_user is None or not isinstance(name, str) or not isinstance(item_type, str):
             await state.clear()
             return
+        subscription_id = await services.expiration_repo.reserve_subscription_id(
+            user_id=message.from_user.id,
+            item_type=item_type,
+            display_name=name,
+            expiration_date=parsed.isoformat(),
+        )
         pending = services.expiration_pending.create(
             user_id=message.from_user.id,
             kind=ExpPendingKind.CREATE,
             payload={
-                "subscription_id": str(uuid4()),
+                "subscription_id": subscription_id,
                 "display_name": name,
                 "expiration_date": parsed.isoformat(),
                 "item_type": item_type,

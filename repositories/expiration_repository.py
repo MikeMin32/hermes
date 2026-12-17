@@ -380,6 +380,48 @@ class ExpirationRepository:
         await self._db.commit()
         return await self.get_by_id(item_id)
 
+    async def reserve_subscription_id(
+        self,
+        *,
+        user_id: int,
+        item_type: str,
+        display_name: str,
+        expiration_date: str,
+    ) -> str:
+        """Reuse one VM Control id for the same unconfirmed create."""
+        from uuid import uuid4
+
+        key = (user_id, item_type, display_name, expiration_date)
+        existing = await self._db.fetchone(
+            """
+            SELECT subscription_id FROM subscription_create_intents
+            WHERE user_id = ? AND item_type = ? AND display_name = ? AND expiration_date = ?
+            """,
+            key,
+        )
+        if existing is not None:
+            return str(existing["subscription_id"])
+        subscription_id = str(uuid4())
+        await self._db.execute(
+            """
+            INSERT OR IGNORE INTO subscription_create_intents (
+                user_id, item_type, display_name, expiration_date, subscription_id
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (*key, subscription_id),
+        )
+        await self._db.commit()
+        stored = await self._db.fetchone(
+            """
+            SELECT subscription_id FROM subscription_create_intents
+            WHERE user_id = ? AND item_type = ? AND display_name = ? AND expiration_date = ?
+            """,
+            key,
+        )
+        if stored is None:
+            raise RuntimeError("subscription intent was not stored")
+        return str(stored["subscription_id"])
+
     async def list_active_for_reminders(self) -> list[ExpirationItem]:
         rows = await self._db.fetchall(
             """

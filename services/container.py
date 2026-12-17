@@ -73,13 +73,21 @@ def build_services(settings: Settings) -> ServiceContainer:
             return
         await proxy_sync.publish_renewal(external_id, new_expiration)
 
+    async def publish_linked_name(external_id: str, name: str) -> None:
+        item = await expiration_repo.get_by_external("vm-control", external_id)
+        if item is not None and item.item_type is not ItemType.PROXY:
+            await subscription_sync.publish_name(external_id, name)
+            return
+        await proxy_sync.publish_name(external_id, name)
+
     expiration = ExpirationService(
         settings,
         expiration_repo,
         reminder_repo,
         renewal_publisher=publish_linked_renewal,
-        name_publisher=proxy_sync.publish_name,
+        name_publisher=publish_linked_name,
         status_publisher=subscription_sync.publish_status,
+        reminder_publisher=subscription_sync.publish_reminder,
     )
     reminders = ReminderService(settings, expiration, expiration_repo, reminder_repo)
 
