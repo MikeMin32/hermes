@@ -67,12 +67,14 @@ class ExpirationService:
         reminders: ReminderRepository,
         renewal_publisher: PublishRenewal | None = None,
         name_publisher: Callable[[str, str], Awaitable[None]] | None = None,
+        status_publisher: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
         self._items = items
         self._reminders = reminders
         self._name_publisher = name_publisher
         self._renewal_publisher = renewal_publisher
+        self._status_publisher = status_publisher
         self._locks: dict[int, asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
 
@@ -373,6 +375,20 @@ class ExpirationService:
         lock = await self._lock_for(item_id)
         async with lock:
             item = await self.get_any(item_id)
+            if (
+                item.external_source == "vm-control"
+                and item.external_id
+                and item.item_type is not ItemType.PROXY
+            ):
+                publisher = self._status_publisher
+                if publisher is None:
+                    raise ExpirationServiceFault(ExpirationErrorCategory.INTERNAL, "sync_failed")
+                try:
+                    await publisher(item.external_id, status.value)
+                except Exception as exc:
+                    raise ExpirationServiceFault(
+                        ExpirationErrorCategory.INTERNAL, "sync_failed"
+                    ) from exc
             from datetime import datetime
 
             updates: dict = {"status": status}

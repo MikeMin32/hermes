@@ -110,14 +110,20 @@ async def initialize_runtime(services: ServiceContainer, bot: Bot) -> ReminderSc
     """Open the database, ensure reminder defaults, and start the scheduler."""
     await services.database.initialize()
     await services.expiration.ensure_global_rules()
-    # The scheduler runs its first tick immediately, before its first wait.
-    # Its prepare hook performs both the startup pull and subsequent pulls.
+
+    async def prepare() -> None:
+        for pull in (services.proxy_sync.pull, services.subscription_sync.pull):
+            try:
+                await pull()
+            except Exception:
+                logger.error("Scheduled sync failed")
+
     deliver = build_deliver(bot, services.reminders, services.expiration)
     scheduler = ReminderScheduler(
         reminder_service=services.reminders,
         interval_seconds=services.settings.reminder_check_interval_seconds,
         deliver=deliver,
-        prepare=services.proxy_sync.pull,
+        prepare=prepare,
     )
     services.scheduler = scheduler
     await scheduler.start()
